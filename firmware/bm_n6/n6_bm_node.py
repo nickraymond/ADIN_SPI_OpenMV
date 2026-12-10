@@ -68,54 +68,91 @@ def build_spotter_log(text, file_name=None, print_time=1, target=0):
     return build_pub("spotter/fprintf" if file_name else "spotter/printf", body)
 
 
-def build_neighbor_reply(dst_ip, neighbors, now_ms):
-    """neighbors: {node_id: last_heard_ms}. Layout = messages.h
-    BcmpNeighborTableReply (<QBH) + 1 BcmpPortInfo (state, type) +
+def build_neighbor_reply(dst_ip, neighbors, now_ms, n_ports=1):
+    """neighbors: {node_id: (port, last_heard_ms)}. Layout = messages.h
+    BcmpNeighborTableReply (<QBH) + BcmpPortInfo (state, type) per port +
     BcmpNeighborInfo (<QBB) per neighbor."""
-    body = struct.pack("<QBH", NODE_ID, 1, len(neighbors))
-    body += bytes([1, 0])                      # port 1 up, type 0
-    for nid, last in neighbors.items():
+    body = struct.pack("<QBH", NODE_ID, n_ports, len(neighbors))
+    body += bytes([1, 0]) * n_ports            # every port up, type 0
+    for nid, (port, last) in neighbors.items():
         online = 1 if now_ms - last < OFFLINE_AFTER_MS else 0
-        body += struct.pack("<QBB", nid, PORT, online)
+        body += struct.pack("<QBB", nid, port, online)
     return bp.build_frame(bp.T_NEIGHBOR_TABLE_REPLY, body, NODE_ID, dst_ip)
 
 
-class Node:
-    """Frames in -> frames out. Host-testable (no machine import)."""
+def build_heartbeat(boot_us, port):
+    body = struct.pack("<QI", boot_us, bp.HB_LEASE_S)
+    return bp.build_frame(bp.T_HEARTBEAT, body, NODE_ID, egress_port=port)
 
-    def __init__(self, boot_ms=0):
+
+class Node:
+    """Frames in -> (frame, exclude_port) out; exclude_port None = all ports.
+    Host-testable (no machine import). Ports are numbered from 1."""
+
+    def __init__(self, boot_ms=0, n_ports=1, files=None):
         self.boot_ms = boot_ms
+        self.n_ports = n_ports
         self.next_hb_ms = boot_ms
-        self.neighbors = {}      # node id -> last heartbeat ms
+        self.neighbors = {}      # node id -> (port, last heartbeat ms)
         self.n = {"hb_tx": 0, "hb_rx": 0, "nt_req": 0, "nt_reply": 0,
-                  "echo": 0, "csum_bad": 0, "other": 0}
+                  "echo": 0, "csum_bad": 0, "other": 0, "fwd": 0, "udp": 0}
+        self.out = []
+        self.peer_port = {}      # TFTP client node id -> port it was heard on
+        self.tftp = None
+        if files is not None:
+            import n6_tftp
+            self.tftp = n6_tftp.Server(self._tftp_send, files)
+
+    def _tftp_send(self, local_tid, peer, pkt):
+        import n6_tftp
+        sport = n6_tftp.TFTP_PORT if local_tid == 0 else local_tid
+        # bm_core L2 drops unicast, so TFTP goes to ff03::1 (see bm_tftp/README),
+        # but only out of the port the client was heard on: a 512 B block costs
+        # ~50 ms per 115200 UART, so flooding every port would halve throughput
+        port = self.peer_port.get(peer[0])
+        self.out.append((build_udp_frame(pkt, sport=sport, dport=peer[1]),
+                         -port if port else None))
 
     def tick(self, now_ms):
         out = []
         if now_ms - self.next_hb_ms >= 0:
             self.next_hb_ms = now_ms + bp.HB_LEASE_S * 1000
-            out.append(bp.build_heartbeat((now_ms - self.boot_ms) * 1000,
-                                          src_node=NODE_ID))
+            for port in range(1, self.n_ports + 1):
+                # a heartbeat is link-local: one per port, each its own egress
+                out.append((build_heartbeat((now_ms - self.boot_ms) * 1000, port),
+                            -port))
             self.n["hb_tx"] += 1
+        if self.tftp:
+            self.tftp.tick(now_ms)
+            out += self.out
+            self.out = []
         return out
 
-    def on_frame(self, l2, now_ms):
+    def on_frame(self, l2, now_ms, port=1):
+        out = []
+        if len(l2) >= 54 and l2[38] == 0xFF and l2[39] & 0x0F == 0x03:
+            src_nid = struct.unpack(">Q", bytes(l2[30:38]))[0]
+            if src_nid != NODE_ID and self.n_ports > 1:
+                out.append((bytes(l2), port))     # flood ff03::/16 to other ports
+                self.n["fwd"] += 1
+        if len(l2) >= 62 and l2[20] == 17:
+            return out + self._on_udp(l2, now_ms, port)
         d = bp.parse(l2)
         if "type" not in d:
             self.n["other"] += 1
-            return []
+            return out
         if not d["csum_ok"]:
             self.n["csum_bad"] += 1
-            return []
+            return out
         if d["src_node"] == NODE_ID:
-            return []                          # our own frame echoed back
+            return out                             # our own frame echoed back
         k = d["kind"]
         if k == "heartbeat":
             self.n["hb_rx"] += 1
             if d["src_node"] not in self.neighbors:
-                print("NEIGHBOR_UP %016x" % d["src_node"])
-            self.neighbors[d["src_node"]] = now_ms
-            return []
+                print("NEIGHBOR_UP %016x port %d" % (d["src_node"], port))
+            self.neighbors[d["src_node"]] = (port, now_ms)
+            return out
         body = l2[bp.BCMP_OFFSET + bp.BCMP_HDR_LEN:]
         if d["type"] == bp.T_NEIGHBOR_TABLE_REQUEST and len(body) >= 8:
             target = struct.unpack_from("<Q", body, 0)[0]
@@ -123,9 +160,9 @@ class Node:
             if target in (0, NODE_ID):
                 self.n["nt_reply"] += 1
                 print("NT_REQ from %016x -> reply" % d["src_node"])
-                return [build_neighbor_reply(bytes(d["dst"]), self.neighbors,
-                                             now_ms)]
-            return []
+                out.append((build_neighbor_reply(bytes(d["dst"]), self.neighbors,
+                                                 now_ms, self.n_ports), None))
+            return out
         if k == "echo_request" and d["node_id"] in (0, NODE_ID):
             self.n["echo"] += 1
             print("PING from %016x" % d["src_node"])
@@ -133,9 +170,24 @@ class Node:
             # s10_peer's builder defaults to ff02::1, which stops at the mote
             body = struct.pack("<QHHH", NODE_ID, d["id"], d["seq"],
                                len(d["payload"])) + d["payload"]
-            return [bp.build_frame(bp.T_ECHO_REPLY, body, NODE_ID,
-                                   bytes(d["dst"]))]
-        return []
+            out.append((bp.build_frame(bp.T_ECHO_REPLY, body, NODE_ID,
+                                       bytes(d["dst"])), None))
+        return out
+
+    def _on_udp(self, l2, now_ms, port=1):
+        src_nid = struct.unpack(">Q", bytes(l2[30:38]))[0]
+        if src_nid == NODE_ID or not self.tftp:
+            return []
+        sport, dport, ulen = struct.unpack(">HHH", bytes(l2[54:60]))
+        import n6_tftp
+        if dport not in (n6_tftp.TFTP_PORT, n6_tftp.TID_PORT):
+            return []
+        # no UDP checksum check: bm_sbc's Linux stack writes it byte-swapped
+        self.n["udp"] += 1
+        self.peer_port[src_nid] = port
+        self.tftp.rx(dport, (src_nid, sport), bytes(l2[62:54 + ulen]), now_ms)
+        out, self.out = self.out, []
+        return out
 
     def verdict(self):
         if self.n["hb_tx"] < 2:
@@ -151,53 +203,74 @@ class Node:
             self.n["hb_tx"], tail)
 
 
-def main(run_s=RUN_S, log_every_s=0, log_file="n6_test.log"):
+def deliver(uarts, items):
+    """items from Node: (frame, x). x None = every port; x > 0 = every port
+    except port x (forwarding); x < 0 = only port -x (link-local)."""
+    for frame, x in items:
+        wire = uart_codec.frame_encode(frame)
+        for i, u in enumerate(uarts):
+            port = i + 1
+            if x is None or (x > 0 and port != x) or (x is not None and x < 0 and port == -x):
+                u.write(wire)
+
+
+def main(run_s=RUN_S, log_every_s=0, log_file="n6_test.log", uart_ids=(UART_ID,),
+         files=None, on_log=None):
     """run_s = 0 runs forever (standalone main.py). log_every_s > 0 sends a
     spotter_log line to the Spotter's SD (/bm/<our id>/NNNN_<log_file>)
-    every log_every_s seconds once the mote is a neighbor."""
+    every log_every_s seconds once the mote is a neighbor. uart_ids: port 1
+    is the first (the mote). files: TFTP file table (n6_tftp.MemFiles)."""
     import time
     from machine import UART
     assert uart_codec.self_test()
-    u = UART(UART_ID, BAUD, timeout=0, rxbuf=4096)
-    split = uart_codec.StreamSplitter()
+    uarts = [UART(i, BAUD, timeout=0, rxbuf=4096) for i in uart_ids]
+    splits = [uart_codec.StreamSplitter() for _ in uarts]
     t0 = time.ticks_ms()
-    node = Node(boot_ms=0)
+    node = Node(boot_ms=0, n_ports=len(uarts), files=files)
     last_print = 0
     next_log = 0
     n_log = 0
-    print("n6_bm_node %016x on UART%d %d, %s" % (
-        NODE_ID, UART_ID, BAUD, ("%d s" % run_s) if run_s else "forever"))
+    print("n6_bm_node %016x on UART%s %d, %s%s" % (
+        NODE_ID, list(uart_ids), BAUD, ("%d s" % run_s) if run_s else "forever",
+        ", TFTP on BM UDP 69" if files is not None else ""))
 
     def now():
         return time.ticks_diff(time.ticks_ms(), t0)
 
-    def send(frames):
-        for f in frames:
-            u.write(uart_codec.frame_encode(f))
-
     while not run_s or now() < run_s * 1000:
         t = now()
-        send(node.tick(t))
-        k = u.any()
-        if k:
-            for l2 in split.feed(u.read(k)):
-                send(node.on_frame(l2, t))
-        else:
-            time.sleep_ms(5)
+        deliver(uarts, node.tick(t))
+        idle = True
+        for i, u in enumerate(uarts):
+            k = u.any()
+            if k:
+                idle = False
+                for l2 in splits[i].feed(u.read(k)):
+                    deliver(uarts, node.on_frame(l2, t, i + 1))
+        if idle:
+            time.sleep_ms(2)
         if log_every_s and MOTE_NODE_ID in node.neighbors and t >= next_log:
             next_log = t + log_every_s * 1000
             n_log += 1
-            line = "n6 #%d uptime=%ds hb_tx=%d hb_rx=%d nt_reply=%d crc_err=%d\n" % (
+            line = "n6 #%d uptime=%ds hb_tx=%d hb_rx=%d nt_reply=%d crc_err=%d" % (
                 n_log, t // 1000, node.n["hb_tx"], node.n["hb_rx"],
-                node.n["nt_reply"], split.errors)
-            send([build_spotter_log(line, log_file)])
-            print("SPOTTER_LOG " + line.strip())
+                node.n["nt_reply"], sum(sp.errors for sp in splits))
+            if node.tftp:
+                line += " tftp=%s" % node.tftp.n
+            deliver(uarts, [(build_spotter_log(line + "\n", log_file), None)])
+            print("SPOTTER_LOG " + line)
+        if on_log:
+            extra = on_log(node, t)
+            if extra:
+                deliver(uarts, [(build_spotter_log(extra + "\n", log_file), None)])
+                print("SPOTTER_LOG " + extra)
         if t - last_print >= 10000:
             last_print = t
-            print("t=%ds %s crc_err=%d logs=%d neighbors=%s" % (
-                t // 1000, node.n, split.errors, n_log,
-                ["%016x" % x for x in node.neighbors]))
-    print("final %s crc_err=%d logs=%d" % (node.n, split.errors, n_log))
+            print("t=%ds %s crc_err=%s logs=%d neighbors=%s tftp=%s" % (
+                t // 1000, node.n, [sp.errors for sp in splits], n_log,
+                ["%016x@%d" % (x, v[0]) for x, v in node.neighbors.items()],
+                node.tftp.n if node.tftp else None))
+    print("final %s crc_err=%s logs=%d" % (node.n, [sp.errors for sp in splits], n_log))
     print("VERDICT: " + node.verdict())
 
 

@@ -74,3 +74,28 @@ UDP checksum byte-swapped (not RFC-valid). Ours is RFC-valid. The
 Spotter accepted bm_sbc's swapped value in Phase 1, so it does not appear
 to check UDP checksums. Host tests: node 14/14, pub 2/2, main-loop smoke
 pass, sniff 7/7.
+
+Step 2b result (2026-12-10): **PASS**. After a hard reset, with nothing on the
+Mac touching it, the N6 wrote a row every 10 s to
+`/bm/be9c000000000016/0055_n6_test.log`. The Spotter does NOT echo
+`spotter/fprintf` lines to its console; only `spotter/printf` shows there.
+
+## Step 3: the N6 serves a JPEG over TFTP — `n6_snap_main.py` + `n6_tftp.py`
+
+`n6_tftp.py` ports `../bm_tftp/tftp.c` (server side) to MicroPython, with a
+3 s block timeout (Phase 2B saw 1 s retransmits behind the UART). The node
+now takes several UARTs as BM ports. It forwards ff03::/16 frames between
+ports and sends TFTP replies to ff03::1 out of the client's own port only.
+`n6_snap_main.py` (as `/flash/main.py`) uses UART3 to the mote and UART4
+(P2 = TX, P3 = RX) to a test client. Each RRQ for `snap.jpg` takes a fresh
+VGA JPEG (q=60), and its size and sha256 go to the Spotter's SD.
+
+Cloud end-to-end, 2026-12-10: `host_test/e2e_pty.py` runs this node under
+CPython on a pty, and a **real bm_sbc node** (bm_core + uart_l2, tftp_node
+client) fetches from it. 53,000 B and 93,253 B both matched sha256, with 0
+retransmits and 0 CRC errors. Unit tests: `test_tftp_py.py` 9/9. Not yet run
+on the N6, and the camera path (`csi`) is untested here.
+
+Bench: wire nereus001 to the N6's UART4 (Pi pin 8 → P3, pin 10 ← P2, GND),
+install the files and `n6_snap_main.py` as `main.py`, then on the Pi run
+`pi_fetch_n6.sh`.

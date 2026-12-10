@@ -14,7 +14,7 @@ SPOTTER = 0x0E582DD12C1E1480
 GLOBAL = b"\xff\x03" + b"\x00" * 13 + b"\x01"
 n = nn.Node()
 
-out = n.tick(0)
+out = [f for f, _ in n.tick(0)]
 d = bp.parse(out[0])
 check("first tick sends a heartbeat", d["kind"] == "heartbeat" and d["src_node"] == nn.NODE_ID and d["csum_ok"])
 check("no second heartbeat before lease", n.tick(5000) == [])
@@ -27,7 +27,7 @@ check("mote heartbeat -> neighbor", nn.MOTE_NODE_ID in n.neighbors)
 
 # Spotter's topology request goes to ff03::1 (topology.c:228)
 req = bp.build_frame(bp.T_NEIGHBOR_TABLE_REQUEST, struct.pack("<Q", nn.NODE_ID), SPOTTER, GLOBAL)
-rep = n.on_frame(req, 12000)
+rep = [f for f, _ in n.on_frame(req, 12000)]
 r = bp.parse(rep[0])
 check("targeted request -> one reply", len(rep) == 1 and r["kind"] == "neighbor_reply")
 check("reply csum ok and to ff03::1", r["csum_ok"] and bytes(r["dst"]) == GLOBAL)
@@ -40,7 +40,7 @@ reqx = bp.build_frame(bp.T_NEIGHBOR_TABLE_REQUEST, struct.pack("<Q", 0x1234), SP
 check("request for another node ignored", n.on_frame(reqx, 12000) == [])
 
 echo = bp.build_frame(bp.T_ECHO_REQUEST, struct.pack("<QHHH", nn.NODE_ID, 7, 3, 2) + b"hi", SPOTTER, GLOBAL)
-e = bp.parse(n.on_frame(echo, 12000)[0])
+e = bp.parse(n.on_frame(echo, 12000)[0][0])
 check("ping answered", e["kind"] == "echo_reply" and e["node_id"] == nn.NODE_ID and e["seq"] == 3 and e["payload"] == b"hi" and e["csum_ok"] and bytes(e["dst"]) == GLOBAL)
 
 r = bp.parse(nn.build_neighbor_reply(GLOBAL, n.neighbors, 12000 + 31000))
