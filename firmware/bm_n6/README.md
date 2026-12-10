@@ -1,0 +1,40 @@
+# bm_n6 — the N6 as a MicroPython Bristlemouth node (Phase 3 MVP)
+
+Nick 2026-12-10: MicroPython BM node first (prove the bus end to end),
+bm_core C port after, on a known-good link. Sandbox code, not production.
+
+Why not bm_core straight away: the N6 is one Cortex-M55 running OpenMV's
+MicroPython stm32 port with no RTOS. On the AE3, bm_core had the HE core and
+FreeRTOS to itself (`firmware/bm_he`); the N6 has nothing like that, so a C
+port needs a bm_os shim under MicroPython. That is the open risk.
+
+Link: N6 UART3, **P4 = TX, P5 = RX, 3.3 V, not 5 V tolerant**
+([OpenMV N6 quickref](https://docs.openmv.io/openmvcam/quickref/openmv-n6.html)).
+P4/P5 are also I2C2 for the `fir` driver: don't use both. Wiring to the dev
+kit mote (native_serial_bridge, 115200 8N1) = the same wires the Pi used:
+
+| was on nereus001 | goes to N6 |
+|---|---|
+| pin 8 GPIO14 TXD (to mote RX) | P4 (UART3 TX) |
+| pin 10 GPIO15 RXD (from mote TX) | P5 (UART3 RX) |
+| pin 6 GND | GND |
+
+Reused, unchanged: `../bm_bridge/uart_codec.py` (byte-exact `uart_l2`
+codec, MicroPython + CPython) and `../bm_he/s10_peer.py` (BCMP frame
+builders/parser).
+
+## Step 1: `n6_bm_sniff.py` — listen only
+
+Decodes frames on UART3 for 30 s and checks CRC-32C, BCMP checksums and
+heartbeats from the mote (29ee0f24d2ebf5ca). Sends nothing. Ends with a
+VERDICT line. Host test: `python3 host_test/test_sniff.py` (7/7, 2026-12-10).
+Not yet verified on the board: that uart_codec's viper paths compile on the
+N6's MicroPython (they did on the AE3).
+
+Run (the N6 is on nereus000's USB; check the workbench runner/preflight
+first — one owner per port):
+
+    N6=/dev/serial/by-id/usb-MicroPython_Pyboard_Virtual_Comm_Port_in_FS_Mode_10003500025043364d343000-if00
+    mpremote connect $N6 cp ../bm_bridge/uart_codec.py :uart_codec.py
+    mpremote connect $N6 cp ../bm_he/s10_peer.py :s10_peer.py
+    mpremote connect $N6 run n6_bm_sniff.py
