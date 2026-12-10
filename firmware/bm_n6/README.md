@@ -53,3 +53,24 @@ ends with a VERDICT line. Run `bm topo` on the Spotter while it runs. Host
 test: `python3 host_test/test_node.py` (14/14).
 
     mpremote connect $N6 run n6_bm_node.py
+
+Step 2 result (2026-12-10): **PASS**. 12 heartbeats each way, 0 CRC errors,
+and both of the bridge's neighbor-table requests answered. The bridge's topology
+sampler listed `be9c000000000016`. The console `bm topo` printed a stale,
+cached list. `bm ping` printed nothing (syntax unknown).
+
+## Step 2b: standalone, logging to the Spotter's SD — `n6_bm_main.py`
+
+Copy as `/flash/main.py` (install lines in the file's header). From power-up
+it is the BM node, and every 10 s it sends one `spotter_log` line to
+`spotter/fprintf`, file `n6_test.log`. The Spotter writes it to
+`/bm/be9c000000000016/NNNN_n6_test.log` and echoes it on its console.
+Escape hatch: create `/flash/NO_BM` to stop main.py from starting the node.
+
+The pub/sub frames were checked against frames bm_core itself sent
+(`host_test/test_pub.py`, captured from a bm_sbc app calling `spotter_log`).
+They match except for the source MAC and the UDP checksum. bm_sbc's Linux stack writes the
+UDP checksum byte-swapped (not RFC-valid). Ours is RFC-valid. The
+Spotter accepted bm_sbc's swapped value in Phase 1, so it does not appear
+to check UDP checksums. Host tests: node 14/14, pub 2/2, main-loop smoke
+pass, sniff 7/7.

@@ -27,6 +27,47 @@ PORT = 1                       # our only BM port: the UART to the mote
 OFFLINE_AFTER_MS = 3 * bp.HB_LEASE_S * 1000
 
 
+# ---- BM pub/sub over UDP (bm_core middleware/pubsub.c + integrations/spotter.c)
+PUBSUB_PORT = 4321                     # pubsub.c resource_port, src and dst
+GLOBAL_MCAST = b"\xff\x03" + b"\x00" * 13 + b"\x01"   # ff03::1
+PUBSUB_VERSION = 2                     # BM_COMMON_PUB_SUB_VERSION
+PRINT_TYPE = 1                         # spotter.c FPRINTF_TYPE / PRINTF_TYPE
+
+
+def build_udp_frame(payload, sport=PUBSUB_PORT, dport=PUBSUB_PORT,
+                    dst_ip=GLOBAL_MCAST, src_node=None):
+    """Ethernet + IPv6 + UDP to a multicast group, laid out like bm_core's
+    bm_udp_tx_perform (hop limit 64, checksum mandatory for IPv6)."""
+    src_node = NODE_ID if src_node is None else src_node
+    src_ip = bp.node_ll_ip(src_node, 0)   # global multicast: no egress nibble
+    ulen = 8 + len(payload)
+    udp = struct.pack(">HHHH", sport, dport, ulen, 0) + payload
+    csum = bp.pseudo_csum(src_ip, dst_ip, udp, next_header=17) or 0xFFFF
+    udp = udp[:6] + struct.pack(">H", csum) + udp[8:]
+    eth = (b"\x33\x33" + dst_ip[12:16] + bp.node_mac(src_node) +
+           struct.pack(">H", bp.ETH_IPV6))
+    ipv6 = (b"\x60\x00\x00\x00" + struct.pack(">H", ulen) + bytes([17, 64]) +
+            src_ip + dst_ip)
+    return eth + ipv6 + udp
+
+
+def build_pub(topic, data, ptype=PRINT_TYPE, version=PUBSUB_VERSION):
+    """BmPubSubData: type, flags, topic_len, ext{type, version}, topic, data."""
+    t = topic.encode() if isinstance(topic, str) else topic
+    return build_udp_frame(bytes([0, 0, len(t), ptype, version]) + t + data)
+
+
+def build_spotter_log(text, file_name=None, print_time=1, target=0):
+    """spotter_log() / spotter_log_console() payload (bm_print_publication_t):
+    <QHHB target, fname_len, data_len (no NUL), print_time; fname; text; NUL.
+    With a file name it goes to spotter/fprintf (SD file + console),
+    without one to spotter/printf (console only)."""
+    d = text.encode()
+    f = file_name.encode() if file_name else b""
+    body = struct.pack("<QHHB", target, len(f), len(d), print_time) + f + d + b"\x00"
+    return build_pub("spotter/fprintf" if file_name else "spotter/printf", body)
+
+
 def build_neighbor_reply(dst_ip, neighbors, now_ms):
     """neighbors: {node_id: last_heard_ms}. Layout = messages.h
     BcmpNeighborTableReply (<QBH) + 1 BcmpPortInfo (state, type) +
@@ -110,7 +151,10 @@ class Node:
             self.n["hb_tx"], tail)
 
 
-def main(run_s=RUN_S):
+def main(run_s=RUN_S, log_every_s=0, log_file="n6_test.log"):
+    """run_s = 0 runs forever (standalone main.py). log_every_s > 0 sends a
+    spotter_log line to the Spotter's SD (/bm/<our id>/NNNN_<log_file>)
+    every log_every_s seconds once the mote is a neighbor."""
     import time
     from machine import UART
     assert uart_codec.self_test()
@@ -119,7 +163,10 @@ def main(run_s=RUN_S):
     t0 = time.ticks_ms()
     node = Node(boot_ms=0)
     last_print = 0
-    print("n6_bm_node %016x on UART%d %d, %d s" % (NODE_ID, UART_ID, BAUD, run_s))
+    next_log = 0
+    n_log = 0
+    print("n6_bm_node %016x on UART%d %d, %s" % (
+        NODE_ID, UART_ID, BAUD, ("%d s" % run_s) if run_s else "forever"))
 
     def now():
         return time.ticks_diff(time.ticks_ms(), t0)
@@ -128,20 +175,29 @@ def main(run_s=RUN_S):
         for f in frames:
             u.write(uart_codec.frame_encode(f))
 
-    while now() < run_s * 1000:
-        send(node.tick(now()))
+    while not run_s or now() < run_s * 1000:
+        t = now()
+        send(node.tick(t))
         k = u.any()
         if k:
             for l2 in split.feed(u.read(k)):
-                send(node.on_frame(l2, now()))
+                send(node.on_frame(l2, t))
         else:
             time.sleep_ms(5)
-        if now() - last_print >= 10000:
-            last_print = now()
-            print("t=%ds %s crc_err=%d neighbors=%s" % (
-                last_print // 1000, node.n, split.errors,
+        if log_every_s and MOTE_NODE_ID in node.neighbors and t >= next_log:
+            next_log = t + log_every_s * 1000
+            n_log += 1
+            line = "n6 #%d uptime=%ds hb_tx=%d hb_rx=%d nt_reply=%d crc_err=%d\n" % (
+                n_log, t // 1000, node.n["hb_tx"], node.n["hb_rx"],
+                node.n["nt_reply"], split.errors)
+            send([build_spotter_log(line, log_file)])
+            print("SPOTTER_LOG " + line.strip())
+        if t - last_print >= 10000:
+            last_print = t
+            print("t=%ds %s crc_err=%d logs=%d neighbors=%s" % (
+                t // 1000, node.n, split.errors, n_log,
                 ["%016x" % x for x in node.neighbors]))
-    print("final %s crc_err=%d" % (node.n, split.errors))
+    print("final %s crc_err=%d logs=%d" % (node.n, split.errors, n_log))
     print("VERDICT: " + node.verdict())
 
 
