@@ -38,3 +38,18 @@ first — one owner per port):
     mpremote connect $N6 cp ../bm_bridge/uart_codec.py :uart_codec.py
     mpremote connect $N6 cp ../bm_he/s10_peer.py :s10_peer.py
     mpremote connect $N6 run n6_bm_sniff.py
+
+Step 1 result (2026-12-10, N6 on the Mac's USB): **PASS**. In 30 s: 26,358 B, 135
+frames, 0 CRC errors, 0 BCMP checksum errors, 3 mote heartbeats. The first
+wiring had TX and RX crossed; pin probing showed it, and swapping them fixed it.
+
+## Step 2: `n6_bm_node.py` — the N6 transmits
+
+Node id `be9c000000000016` (sandbox). Sends a heartbeat every 10 s. Answers
+NeighborTableRequest (to its own id, or 0 = all nodes) with a
+NeighborTableReply sent to the request's destination, and answers
+EchoRequest (ping). It does not yet answer DeviceInfoRequest. Runs 120 s and
+ends with a VERDICT line. Run `bm topo` on the Spotter while it runs. Host
+test: `python3 host_test/test_node.py` (14/14).
+
+    mpremote connect $N6 run n6_bm_node.py
