@@ -29,9 +29,23 @@
 # Leaves UART3 alone (wired to a live BM mote on that rig).
 #
 # Quality: H.264 luma MSE comes from the encoder hardware (encoder.mse());
-# JPEG luma MSE is measured on-board on every 15th frame by decoding the JPEG
-# and differencing it against the source in grayscale. Both become PSNR (dB).
-import gc, os, time, math, csi, image, codec
+# it agreed with ffmpeg PSNR on the Mac to within about 1 dB.
+# JPEG rows print psnr_db None: decoding a JPEG on this firmware to measure it
+# is WRONG (8.5 dB on-board vs 42.5 dB on the Mac for the same frame). Instead
+# the last frame of each JPEG run is dumped over USB (gray source + JPEG, in
+# CRC-checked base64 chunks: DUMP / D / END lines). PSNR from that gray source
+# is also unreliable (~36 dB where an RGB565 source gives 42-49 dB), so use an
+# RGB565 source frame for JPEG quality.
+#
+# Changed 2026-12-16 for PR #3247 head 673e0f0c (v5.0.1-309):
+#   - draw_rectangle/draw_circle/draw_string take coordinates as one tuple.
+#   - draw_string needs /rom/RobotoMono-Regular.ttf, absent from the rig's
+#     older ROMFS, so text() draws block text from framebuf's 8x8 font.
+#   - the encoder is always closed, so one failed run cannot fail the rest.
+# Resolutions, codec settings and frame counts are unchanged.
+# Caveat: with the lens capped the "noisy" frames hold little real noise, so
+# the H.264 ratios are a best case.
+import binascii, framebuf, gc, os, time, math, csi, image, codec
 
 NFRAMES = 150            # 5 s at 30 fps
 STEP_US = 33333
@@ -45,6 +59,35 @@ H264 = (("br", 4000000), ("br", 8000000), ("br", 16000000),
 
 def log(*a):
     print(*a)
+
+
+RUNS = {}
+
+
+def text(img, x0, y0, s, col, k, w, keep):
+    # Block text from framebuf's 8x8 font: this firmware's draw_string() needs
+    # /rom/RobotoMono-Regular.ttf, absent from the rig's (older) ROMFS.
+    if x0 >= w or x0 + len(s) * 8 * k <= 0:
+        return
+    runs = RUNS.get(s)
+    if runs is None:
+        n = len(s) * 8
+        fb = framebuf.FrameBuffer(bytearray(len(s) * 8), n, 8, framebuf.MONO_HLSB)
+        fb.text(s, 0, 0, 1)
+        runs = []
+        for y in range(8):
+            x = 0
+            while x < n:
+                if fb.pixel(x, y):
+                    a = x
+                    while x < n and fb.pixel(x, y):
+                        x += 1
+                    runs.append((a, y, x - a))
+                x += 1
+        if keep:
+            RUNS[s] = runs
+    for a, y, l in runs:
+        img.draw_rectangle((x0 + a * k, y0 + y * k, l * k, k), color=col, fill=True)
 
 
 def lcg(seed):
@@ -71,22 +114,22 @@ def make_shapes(w, h):
 
 def draw_scene(img, shapes, span, t, clean, w, h):
     if clean:
-        img.draw_rectangle(0, 0, w, h, color=(40, 70, 90), fill=True)
+        img.draw_rectangle((0, 0, w, h), color=(40, 70, 90), fill=True)
     off = t * 6
     for kind, x, y, sw, sh, col, i in shapes:
         xx = (x - off) % span - 200
         if kind == 0:
-            img.draw_rectangle(xx, y, sw, sh, color=col, fill=True)
+            img.draw_rectangle((xx, y, sw, sh), color=col, fill=True)
         elif kind == 1:
-            img.draw_circle(xx, y, sh // 2, color=col, fill=True)
+            img.draw_circle((xx, y, sh // 2), color=col, fill=True)
         else:
-            img.draw_string(xx, y, "N6 H264 %d" % i, color=col, scale=4)
+            text(img, xx, y, "N6 H264 %d" % i, col, 4, w, True)
     # bouncing ball: local motion on a different vector
     period = 2 * (h - 120)
     by = (t * 11) % period
     by = by if by < (h - 120) else period - by
-    img.draw_circle((t * 17) % w, 60 + by, 60, color=(255, 220, 0), fill=True)
-    img.draw_string(16, 16, "frame %05d" % t, color=(255, 255, 255), scale=3)
+    img.draw_circle(((t * 17) % w, 60 + by, 60), color=(255, 220, 0), fill=True)
+    text(img, 16, 16, "frame %05d" % t, (255, 255, 255), 3, w, False)
 
 
 def luma_mse(src, jpg):
@@ -103,6 +146,16 @@ def psnr(mse):
     return 99.0 if mse <= 0 else 10 * math.log10(65025.0 / mse)
 
 
+def dump(tag, data):
+    m = memoryview(data)
+    print("DUMP", tag, len(m))
+    for i in range(0, len(m), 1500):
+        c = m[i:i + 1500]
+        print("D", i, binascii.crc32(c), binascii.b2a_base64(c).decode().strip())
+        time.sleep_ms(2)
+    print("END", tag)
+
+
 def setup(c, w, h, clean):
     c.reset()
     c.pixformat(csi.RGB565)
@@ -115,7 +168,22 @@ def setup(c, w, h, clean):
     return c.width(), c.height()
 
 
-def run(c, w, h, scene, codec_kind, val, shapes, span):
+def run(*a):
+    global ENC
+    try:
+        return _run(*a)
+    finally:
+        if ENC is not None:
+            ENC.deinit()
+            ENC = None
+
+
+ENC = None
+KEEP = []
+
+
+def _run(c, w, h, scene, codec_kind, val, shapes, span):
+    global ENC
     clean = scene == "clean"
     name = "%dx%d_%s_%s%s" % (w, h, scene, codec_kind,
                               val // 1000000 if codec_kind == "br" else val)
@@ -124,6 +192,7 @@ def run(c, w, h, scene, codec_kind, val, shapes, span):
         enc = codec.H264Encoder(w, h, fps=30, bitrate=val, keyframe_interval=30)
     elif codec_kind == "q":
         enc = codec.H264Encoder(w, h, fps=30, quality=val, keyframe_interval=30)
+    ENC = enc
     gen = encd = wr = 0
     nbytes = 0
     mses = []
@@ -154,17 +223,17 @@ def run(c, w, h, scene, codec_kind, val, shapes, span):
             if t % PSNR_EVERY == 0 and t > 0:
                 try:
                     if enc is None:
-                        mses.append(luma_mse(img, out))
+                        pass    # on-board JPEG decode misreads (checked off-board); see KEEP
                     else:
                         mses.append(enc.mse())
                 except Exception as ex:
                     if first_err is None:
                         first_err = repr(ex)
+            if enc is None and t == NFRAMES - 1:
+                KEEP.append((name, img.to_grayscale(copy=True), bytes(data)))
             out = None
             data = None
     total = time.ticks_diff(time.ticks_ms(), t0)
-    if enc is not None:
-        enc.deinit()
     mse = sum(mses) / len(mses) if mses else -1
     row = {
         "name": name, "w": w, "h": h, "scene": scene, "codec": codec_kind,
@@ -198,6 +267,11 @@ def main():
             for q in JPEG_Q:
                 try:
                     run(c, w, h, scene, "jpeg", q, shapes, span)
+                    nm, g, j = KEEP.pop()
+                    dump(nm + ".gray", g.bytearray())
+                    dump(nm + ".jpg", j)
+                    g = j = None
+                    gc.collect()
                 except Exception as ex:
                     log("FAIL", w, h, scene, "jpeg", q, repr(ex))
             for kind, val in H264:
