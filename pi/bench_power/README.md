@@ -9,3 +9,11 @@ config (nereus001 baselines were taken at 0x7127).
 - `log_power.py` — one-channel CSV logger (5 s check with no `--out`)
 - `run_power.sh` — runs a board script under mpremote, Pi-clock-stamps its `#P/#R/#E` markers, logs power alongside
 - `power_windows.py` — per-window mW/mA/fps/mJ table from power.csv + markers.txt
+- `n6_power_sweep.py` — board script: 17 capture / MJPEG / H.264 / urchin-model windows plus idle (needs the PR #3247 H.264
+  firmware and m2 / m3 in `/rom`); run it with `run_power.sh`
+- `n6_clip_tftp.py` + `pi_clip_power.py KIND...` — record a clip in N6 RAM, Spotter pulls it over TFTP, power logged throughout
+- `pi_sd_verify.py RUN_FOLDER` — compare the pulled clips' sha256 on the Spotter SD; **resets the Spotter** afterwards
+- `pi_demo_power.py` — power while the standalone demo `main.py` serves `snap.jpg` and `max.jpg`
+
+The clip tools use `n6_bm_node.py` and `n6_tftp.py` from the N6's `/flash` (`firmware/bm_n6`), and need `/flash/NO_BM` on the
+board so the demo does not start. H.264 encoder limit on that firmware: 1920x1088; larger sizes raise `Unsupported resolution`.
