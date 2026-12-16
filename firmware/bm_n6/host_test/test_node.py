@@ -47,3 +47,11 @@ r = bp.parse(nn.build_neighbor_reply(GLOBAL, n.neighbors, 12000 + 31000))
 check("mote marked offline after 3 missed leases", r["neighbors"][0]["online"] == 0)
 check("verdict PASS", n.verdict().startswith("PASS"))
 print("RESULT: %d passed" % ok)
+# pub/sub rx hook (used by n6_udp_probe.py for Sofar's udp/<node_id> tunnel)
+got = []
+n.on_pub = lambda *a: got.append(a)
+f = nn.build_udp_frame(bytes([0, 0, 20, 1, 2]) + b"udp/be9c000000000016" + b"XYZ",
+                       src_node=SPOTTER)
+n.on_frame(f, 13000)
+check("pub/sub rx hook sees udp/ topic", got and got[0][0] == SPOTTER and got[0][1] == "udp/be9c000000000016" and got[0][4] == b"XYZ")
+print("RESULT: %d passed" % ok)

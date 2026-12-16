@@ -98,6 +98,7 @@ class Node:
                   "echo": 0, "csum_bad": 0, "other": 0, "fwd": 0, "udp": 0}
         self.out = []
         self.peer_port = {}      # TFTP client node id -> port it was heard on
+        self.on_pub = None       # callback(src_nid, topic_str, ptype, version, data, port)
         self.tftp = None
         if files is not None:
             import n6_tftp
@@ -176,9 +177,18 @@ class Node:
 
     def _on_udp(self, l2, now_ms, port=1):
         src_nid = struct.unpack(">Q", bytes(l2[30:38]))[0]
-        if src_nid == NODE_ID or not self.tftp:
+        if src_nid == NODE_ID:
             return []
         sport, dport, ulen = struct.unpack(">HHH", bytes(l2[54:60]))
+        if dport == PUBSUB_PORT and self.on_pub and ulen >= 13:
+            pl = bytes(l2[62:54 + ulen])       # BmPubSubData
+            tl = pl[2]
+            if 5 + tl <= len(pl):
+                self.on_pub(src_nid, pl[5:5 + tl].decode(), pl[3], pl[4],
+                            pl[5 + tl:], port)
+            return []
+        if not self.tftp:
+            return []
         import n6_tftp
         if dport not in (n6_tftp.TFTP_PORT, n6_tftp.TID_PORT):
             return []
