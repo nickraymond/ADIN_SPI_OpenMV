@@ -22,9 +22,11 @@
 # 33333 us steps (S31's trap: real ticks at a lower loop rate inflate the
 # per-frame bit budget and flatter both size and picture).
 #
-# Bytes/5 s = mean bytes/frame * 150 (30 fps). Clips go to /sdcard/h264b/ as
-# raw Annex-B (.h264, SPS/PPS from the SAME encoder first) and concatenated
-# JPEG (.mjpeg); mp4.py is skipped because it cannot mux HD at 30 fps (S31).
+# Bytes/5 s = mean bytes/frame * 150 (30 fps). The TFTP-rig N6 has NO SD card
+# and /flash is ~3 MB, so nothing is written: each frame's bytes are counted
+# and dropped (wr_ms is therefore 0). Header (SPS/PPS) bytes are counted too.
+# mp4.py is skipped because it cannot mux HD at 30 fps (S31).
+# Leaves UART3 alone (wired to a live BM mote on that rig).
 #
 # Quality: H.264 luma MSE comes from the encoder hardware (encoder.mse());
 # JPEG luma MSE is measured on-board on every 15th frame by decoding the JPEG
@@ -34,7 +36,6 @@ import gc, os, time, math, csi, image, codec
 NFRAMES = 150            # 5 s at 30 fps
 STEP_US = 33333
 PSNR_EVERY = 15
-OUT = "/sdcard/h264b"
 RESOLUTIONS = ((1920, 1080), (1280, 960))
 SCENES = ("clean", "noisy")
 JPEG_Q = (50, 70, 90)
@@ -44,8 +45,6 @@ H264 = (("br", 4000000), ("br", 8000000), ("br", 16000000),
 
 def log(*a):
     print(*a)
-    with open(OUT + "/log.txt", "a") as f:
-        f.write(" ".join(str(x) for x in a) + "\n")
 
 
 def lcg(seed):
@@ -120,7 +119,6 @@ def run(c, w, h, scene, codec_kind, val, shapes, span):
     clean = scene == "clean"
     name = "%dx%d_%s_%s%s" % (w, h, scene, codec_kind,
                               val // 1000000 if codec_kind == "br" else val)
-    path = OUT + "/" + name + (".mjpeg" if codec_kind == "jpeg" else ".h264")
     enc = None
     if codec_kind == "br":
         enc = codec.H264Encoder(w, h, fps=30, bitrate=val, keyframe_interval=30)
@@ -132,10 +130,9 @@ def run(c, w, h, scene, codec_kind, val, shapes, span):
     first_err = None
     gc.collect()
     t0 = time.ticks_ms()
-    with open(path, "wb") as f:
+    if True:
         if enc is not None:
             hdr = enc.sps_pps()
-            f.write(hdr)
             nbytes += len(hdr)
         for t in range(NFRAMES):
             a = time.ticks_us()
@@ -148,7 +145,6 @@ def run(c, w, h, scene, codec_kind, val, shapes, span):
             else:
                 data = enc.encode(img, timestamp_us=t * STEP_US)
             e = time.ticks_us()
-            f.write(data)
             n = len(data)
             g2 = time.ticks_us()
             gen += time.ticks_diff(b, a)
@@ -169,11 +165,10 @@ def run(c, w, h, scene, codec_kind, val, shapes, span):
     total = time.ticks_diff(time.ticks_ms(), t0)
     if enc is not None:
         enc.deinit()
-    sz = os.stat(path)[6]
     mse = sum(mses) / len(mses) if mses else -1
     row = {
         "name": name, "w": w, "h": h, "scene": scene, "codec": codec_kind,
-        "setting": val, "frames": NFRAMES, "file_bytes": sz,
+        "setting": val, "frames": NFRAMES,
         "bytes_per_frame": nbytes // NFRAMES,
         "mb_per_5s": round(nbytes / NFRAMES * 150 / 1e6, 2),
         "mbit_s_at_30fps": round(nbytes / NFRAMES * 30 * 8 / 1e6, 2),
@@ -185,17 +180,11 @@ def run(c, w, h, scene, codec_kind, val, shapes, span):
         "psnr_db": round(psnr(mse), 1) if mse >= 0 else None,
         "psnr_note": first_err,
     }
-    if sz != nbytes:
-        row["SIZE_MISMATCH"] = nbytes
     log("ROW", row)
     return row
 
 
 def main():
-    try:
-        os.mkdir(OUT)
-    except OSError:
-        pass
     log("BEGIN", time.ticks_ms(), os.uname())
     c = csi.CSI(stream=False)
     for (w, h) in RESOLUTIONS:
