@@ -12,6 +12,11 @@ config (nereus001 baselines were taken at 0x7127).
 - `n6_power_sweep.py` — board script: 17 capture / MJPEG / H.264 / urchin-model windows plus idle (needs the PR #3247 H.264
   firmware and m2 / m3 in `/rom`); run it with `run_power.sh`
 - `n6_clip_tftp.py` + `pi_clip_power.py KIND...` — record a clip in N6 RAM, Spotter pulls it over TFTP, power logged throughout
+- `n6_sd_speed.py` — write / read-back speed and worst stall of the N6's own SD card
+- `n6_sd_record.py` — record clips (H.264, MJPEG, H.264 + detector, H.264 + segmenter) to the N6's SD card, power logged;
+  run it with `run_power.sh` after setting `RUN`
+- `pi_sd_clip_power.py RUN RECORD_FOLDER NAME...` (board side `n6_sd_serve.py`) — Spotter pulls those clips over TFTP
+- `n6_model_scene.py` — both urchin models on the live view (power, then decoded counts), plus one control tile from the SD
 - `pi_sd_verify.py RUN_FOLDER` — compare the pulled clips' sha256 on the Spotter SD; **resets the Spotter** afterwards
 - `pi_demo_power.py` — power while the standalone demo `main.py` serves `snap.jpg` and `max.jpg`
 
