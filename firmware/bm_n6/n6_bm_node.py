@@ -68,6 +68,38 @@ def build_spotter_log(text, file_name=None, print_time=1, target=0):
     return build_pub("spotter/fprintf" if file_name else "spotter/printf", body)
 
 
+# ---- Sofar's UDP-over-pub/sub tunnel (Spotter v2.16.11 `tftp` command).
+# Topic "udp/<destination node id>", payload = an RFC 768 header (big-endian:
+# source port, dest port, length incl. these 8 bytes, checksum) + the datagram.
+# Decoded from Spotter SPOT-31593C 2026-12-16: it sends type 1, version 1,
+# checksum 0, and takes replies on udp/<the node id its request came from>.
+TUNNEL_TYPE = 1
+TUNNEL_VERSION = 1
+
+
+def tunnel_topic(node_id):
+    return "udp/%016x" % node_id
+
+
+def build_tunnel(dst_node, sport, dport, payload):
+    return build_pub(tunnel_topic(dst_node),
+                     struct.pack(">HHHH", sport, dport, 8 + len(payload), 0) + payload,
+                     ptype=TUNNEL_TYPE, version=TUNNEL_VERSION)
+
+
+OUR_TUNNEL = tunnel_topic(NODE_ID).encode()
+
+
+def parse_tunnel(data):
+    """-> (sport, dport, payload), or None if the length field is wrong."""
+    if len(data) < 8:
+        return None
+    sport, dport, ulen = struct.unpack(">HHH", bytes(data[:6]))
+    if ulen < 8 or ulen > len(data):
+        return None
+    return sport, dport, bytes(data[8:ulen])
+
+
 def build_neighbor_reply(dst_ip, neighbors, now_ms, n_ports=1):
     """neighbors: {node_id: (port, last_heard_ms)}. Layout = messages.h
     BcmpNeighborTableReply (<QBH) + BcmpPortInfo (state, type) per port +
@@ -95,7 +127,8 @@ class Node:
         self.next_hb_ms = boot_ms
         self.neighbors = {}      # node id -> (port, last heartbeat ms)
         self.n = {"hb_tx": 0, "hb_rx": 0, "nt_req": 0, "nt_reply": 0,
-                  "echo": 0, "csum_bad": 0, "other": 0, "fwd": 0, "udp": 0}
+                  "echo": 0, "csum_bad": 0, "other": 0, "fwd": 0, "udp": 0,
+                  "tun": 0, "tun_bad": 0}
         self.out = []
         self.peer_port = {}      # TFTP client node id -> port it was heard on
         self.on_pub = None       # callback(src_nid, topic_str, ptype, version, data, port)
@@ -111,8 +144,11 @@ class Node:
         # but only out of the port the client was heard on: a 512 B block costs
         # ~50 ms per 115200 UART, so flooding every port would halve throughput
         port = self.peer_port.get(peer[0])
-        self.out.append((build_udp_frame(pkt, sport=sport, dport=peer[1]),
-                         -port if port else None))
+        if len(peer) > 2:              # (node, port, "tun"): came by the tunnel
+            frame = build_tunnel(peer[0], sport, peer[1], pkt)
+        else:
+            frame = build_udp_frame(pkt, sport=sport, dport=peer[1])
+        self.out.append((frame, -port if port else None))
 
     def tick(self, now_ms):
         out = []
@@ -180,12 +216,18 @@ class Node:
         if src_nid == NODE_ID:
             return []
         sport, dport, ulen = struct.unpack(">HHH", bytes(l2[54:60]))
-        if dport == PUBSUB_PORT and self.on_pub and ulen >= 13:
+        if dport == PUBSUB_PORT:
+            if ulen < 13 or not (self.on_pub or self.tftp):
+                return []
             pl = bytes(l2[62:54 + ulen])       # BmPubSubData
             tl = pl[2]
-            if 5 + tl <= len(pl):
-                self.on_pub(src_nid, pl[5:5 + tl].decode(), pl[3], pl[4],
-                            pl[5 + tl:], port)
+            if 5 + tl > len(pl):
+                return []
+            topic, data = pl[5:5 + tl], pl[5 + tl:]
+            if self.on_pub:
+                self.on_pub(src_nid, topic.decode(), pl[3], pl[4], data, port)
+            if self.tftp and topic == OUR_TUNNEL:
+                return self._on_tunnel(src_nid, data, now_ms, port)
             return []
         if not self.tftp:
             return []
@@ -196,6 +238,18 @@ class Node:
         self.n["udp"] += 1
         self.peer_port[src_nid] = port
         self.tftp.rx(dport, (src_nid, sport), bytes(l2[62:54 + ulen]), now_ms)
+        out, self.out = self.out, []
+        return out
+
+    def _on_tunnel(self, src_nid, data, now_ms, port):
+        import n6_tftp
+        t = parse_tunnel(data)
+        if t is None or t[1] not in (n6_tftp.TFTP_PORT, n6_tftp.TID_PORT):
+            self.n["tun_bad"] += 1
+            return []
+        self.n["tun"] += 1
+        self.peer_port[src_nid] = port
+        self.tftp.rx(t[1], (src_nid, t[0], "tun"), t[2], now_ms)
         out, self.out = self.out, []
         return out
 

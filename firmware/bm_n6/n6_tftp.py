@@ -36,8 +36,17 @@ class Server:
         self.retries = 0
         self.name = ""
         self.n = {"done": 0, "aborted": 0, "retx": 0, "bad": 0}
+        self.now = 0
+        self.t_start = 0
+        self.retx0 = 0
+        self.last = None               # (name, size, ms, retransmits, ok)
 
     def _finish(self, ok):
+        ms = self.now - self.t_start
+        self.last = (self.name, self.size, ms, self.n["retx"] - self.retx0, ok)
+        print("TFTP_%s %s size=%d ms=%d B/s=%d retx=%d block=%d" % (
+            "DONE" if ok else "ABORT", self.name, self.size, ms,
+            self.size * 1000 // max(1, ms), self.last[3], self.block))
         self.busy = False
         self.read = None
         self.n["done" if ok else "aborted"] += 1
@@ -81,11 +90,13 @@ class Server:
             return
         self.busy, self.peer, self.size, self.read = True, peer, size, read
         self.block, self.retries, self.name = 1, 0, name
+        self.t_start, self.retx0 = now, self.n["retx"]
         if not self._send_block(now):
             self.send(TID_PORT, peer, error_pkt(E_UNDEF, "read failed"))
             self._finish(False)
 
     def rx(self, local_port, peer, pkt, now):
+        self.now = now
         if len(pkt) < 4:
             self.n["bad"] += 1
             return
@@ -125,6 +136,7 @@ class Server:
             self._finish(False)
 
     def tick(self, now):
+        self.now = now
         if not self.busy or now - self.sent_at < self.timeout_ms:
             return
         self.retries += 1
