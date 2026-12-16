@@ -31,6 +31,10 @@ for blk in (1, 2, 3):
     out = node.on_frame(from_bridge(ack), 100 + blk * 50)
 check("file intact, transfer done", got == img and node.tftp.n["done"] == 1 and out == [])
 check("timing recorded", node.tftp.last == ("snap.jpg", 1280, 150, 0, True))
+out = node.on_frame(from_bridge(RRQ), 400)                      # its ACK gets lost
+node.tftp.tick(700); early = list(node.out); node.tftp.tick(850)
+check("lost ACK: block resent inside the Spotter's 1 s timer", early == [] and node.out == out and node.tftp.n["retx"] == 1)
+node.out = []; node.tftp.busy = False
 check("other node's tunnel ignored", node.on_frame(from_bridge(RRQ, "udp/be9c000000000011"), 900) == [] and not node.tftp.busy)
 check("bad length dropped", node.on_frame(from_bridge(RRQ[:4] + b"\0\xff" + RRQ[6:]), 900) == [] and node.n["tun_bad"] == 1)
 raw = nn.build_udp_frame(RRQ[8:], sport=50000, dport=69)

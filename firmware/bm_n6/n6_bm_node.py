@@ -75,6 +75,12 @@ def build_spotter_log(text, file_name=None, print_time=1, target=0):
 # checksum 0, and takes replies on udp/<the node id its request came from>.
 TUNNEL_TYPE = 1
 TUNNEL_VERSION = 1
+# The Spotter's client waits ~1 s for a block and allows 4 retries for the WHOLE
+# transfer, not per block: the 5th lost packet ends it (18 MB clip died at 64 %;
+# reproduced by dropping ACKs, 2026-12-16). So resend well before its 1 s timer.
+# A block round trip is ~85 ms on one 115200 UART.
+TUNNEL_TIMEOUT_MS = 400
+TUNNEL_RETRIES = 15
 
 
 def tunnel_topic(node_id):
@@ -249,6 +255,8 @@ class Node:
             return []
         self.n["tun"] += 1
         self.peer_port[src_nid] = port
+        self.tftp.timeout_ms = TUNNEL_TIMEOUT_MS
+        self.tftp.max_retries = TUNNEL_RETRIES
         self.tftp.rx(t[1], (src_nid, t[0], "tun"), t[2], now_ms)
         out, self.out = self.out, []
         return out
