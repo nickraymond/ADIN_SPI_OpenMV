@@ -18,6 +18,9 @@ config (nereus001 baselines were taken at 0x7127).
 - `pi_sd_clip_power.py RUN RECORD_FOLDER NAME...` (board side `n6_sd_serve.py`) — Spotter pulls those clips over TFTP
 - `n6_model_scene.py` — both urchin models on the live view (power, then decoded counts), plus one control tile from the SD
 - `pi_sd_verify.py RUN_FOLDER` — compare the pulled clips' sha256 on the Spotter SD; **resets the Spotter** afterwards
+- `pi_demo_check.py` — after a reset, the Spotter pulls `snap.jpg` from the demo once; writes `runs.jsonl` for `pi_sd_verify.py`
+- `sd_main.py` — copy to the N6 as `/sdcard/main.py`: with an SD card mounted the N6 boots from `/sdcard`
+  (OpenMV `_boot.py`), so this starts `/flash/main.py`
 - `pi_demo_power.py` — power while the standalone demo `main.py` serves `snap.jpg` and `max.jpg`
 
 The clip tools use `n6_bm_node.py` and `n6_tftp.py` from the N6's `/flash` (`firmware/bm_n6`), and need `/flash/NO_BM` on the
