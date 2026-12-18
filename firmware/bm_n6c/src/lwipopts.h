@@ -49,5 +49,6 @@
 #define MEMP_NUM_MLD6_GROUP             6
 
 #define LWIP_DEBUG                      0
+#define LWIP_NO_CTYPE_H                 1   // own isdigit etc: no libc ctype table
 
 #endif

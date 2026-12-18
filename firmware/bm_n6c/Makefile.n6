@@ -1,0 +1,85 @@
+# Makefile.n6 -- the N6 stack blob: bm_core c77daa8 + a private IPv6-only
+# lwIP 2.2.1 + bm_coop + uart_l2 + N6 port, partially linked into ONE
+# relocatable object whose only global symbols are n6/stack_api.txt.
+#
+# Why sealed: OpenMV's own lwIP (Wi-Fi) is built with IPv6 OFF and checks
+# UDP checksums; bm_core needs IPv6 and must not verify inbound UDP sums
+# (lwipopts.h). A second, private lwIP avoids touching OpenMV's. Its
+# symbols (and bm_core's, and our 64-bit-safe snprintf) are localized so
+# nothing collides with or binds to the firmware's copies.
+#
+#   make -f Makefile.n6 CROSS=<path>/arm-none-eabi-
+#   -> build/n6/bm_n6c_stack.o (+ .undef.txt: what it imports)
+
+CROSS ?= arm-none-eabi-
+CC      = $(CROSS)gcc
+LD      = $(CROSS)ld
+OBJCOPY = $(CROSS)objcopy
+NM      = $(CROSS)nm
+SIZE    = $(CROSS)size
+
+BM    ?= deps/bm_core
+LWIP  ?= deps/lwip/src
+B     ?= build/n6
+
+include bm_core_srcs.mk
+
+APP_SRCS = src/bm_coop.c src/bm_node.c src/bm_stubs.c src/uart_l2_dev.c \
+           vendor/uart_l2/cobs.c vendor/uart_l2/crc32c.c \
+           vendor/uart_l2/frame_codec.c \
+           n6/coop_ctx_cm55.c n6/n6_heap.c n6/mini_printf.c n6/mini_libc.c \
+           n6/bmn_api.c
+
+LWIP_SRCS = $(addprefix $(LWIP)/,core/init.c core/def.c core/inet_chksum.c \
+    core/ip.c core/mem.c core/memp.c core/netif.c core/pbuf.c core/raw.c \
+    core/stats.c core/sys.c core/timeouts.c core/udp.c core/ipv6/ethip6.c \
+    core/ipv6/icmp6.c core/ipv6/inet6.c core/ipv6/ip6.c core/ipv6/ip6_addr.c \
+    core/ipv6/ip6_frag.c core/ipv6/mld6.c core/ipv6/nd6.c netif/ethernet.c)
+
+# Must match the OpenMV N6 firmware ABI (ports/stm32 flags for OPENMV_N6).
+ARCH = -mthumb -mcpu=cortex-m55 -mtune=cortex-m55 -mfpu=fpv5-d16 -mfloat-abi=hard
+INC  = -Isrc -In6 -Ivendor/uart_l2 $(BM_INC) -I$(LWIP)/include
+CFLAGS = $(ARCH) -Os -g -std=gnu11 -ffunction-sections -fdata-sections \
+         -fno-builtin-printf -fno-builtin-sprintf -fno-builtin-snprintf \
+         -fno-builtin-vsnprintf -MMD $(INC) \
+         -DBM_COOP_MIN_STACK=8192u \
+         -DCBOR_CUSTOM_ALLOC_INCLUDE='"tinycbor_alloc.h"' \
+         -DCBOR_PARSER_MAX_RECURSIONS=10
+OURFLAGS = -Wall -Wextra -Werror -Wno-unused-parameter
+
+OBJ = $(B)/obj
+APP_OBJS  = $(patsubst %.c,$(OBJ)/app/%.o,$(APP_SRCS))
+BM_OBJS   = $(patsubst $(BM)/%.c,$(OBJ)/bm/%.o,$(BM_SRCS))
+LWIP_OBJS = $(patsubst $(LWIP)/%.c,$(OBJ)/lwip/%.o,$(LWIP_SRCS))
+ALL_OBJS  = $(APP_OBJS) $(BM_OBJS) $(LWIP_OBJS)
+
+$(B)/bm_n6c_stack.o: $(ALL_OBJS) n6/stack_api.txt n6/partial.ld
+	$(LD) -r -T n6/partial.ld -o $(B)/bm_n6c_stack.partial.o $(ALL_OBJS) \
+	    $(shell $(CC) $(ARCH) -print-libgcc-file-name)
+	$(OBJCOPY) --keep-global-symbols=n6/stack_api.txt \
+	    $(B)/bm_n6c_stack.partial.o $@
+	$(NM) -u $@ | awk '{print $$2}' | sort > $(B)/bm_n6c_stack.undef.txt
+	$(NM) -g --defined-only $@ | awk '{print $$3}' | sort > $(B)/bm_n6c_stack.exports.txt
+	$(SIZE) $@
+
+$(OBJ)/app/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(OURFLAGS) -c $< -o $@
+
+$(OBJ)/bm/network/bm_lwip.o: $(BM)/network/bm_lwip.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -include src/lwip_nosys_shim.h -c $< -o $@
+
+$(OBJ)/bm/%.o: $(BM)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ)/lwip/%.o: $(LWIP)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+clean:
+	rm -rf $(B)
+
+.PHONY: clean
+-include $(shell find $(B) -name "*.d" 2>/dev/null)
