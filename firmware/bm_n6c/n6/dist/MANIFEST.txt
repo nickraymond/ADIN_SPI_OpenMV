@@ -1,0 +1,8 @@
+firmware_bm_n6c_p1.bin  OpenMV N6 FIRMWARE partition (DFU alt 1) image
+openmv tree: openmv/openmv PR #3247 head 673e0f0c + bm module (n6/py_bm.c) + common.ld.S .bm_n6c_bss patch
+bm_n6c blob: built from this directory at 59faf09 (+ bench scripts only after)
+toolchain: xPack arm-none-eabi-gcc 15.2.1-1.1 (OpenMV SDK 1.7.3 wants GCC >= 14.3; their SDK download host is blocked here)
+build: make TARGET=OPENMV_N6 OMV_SIGN_BOOT=0 firmware
+size: 2306904 B   sha256: f7fe161264262299b0a9900e74ce5fb950d9dbe7a920360ce7d6b113de3b3777
+flash: n6/bench/pi_n6_flash.sh (backs up alt 1 first; never writes alt 0 or ROMFS0)
+NOT a release. Committed only so the bench Pi can fetch it.
