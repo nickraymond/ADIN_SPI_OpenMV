@@ -15,6 +15,7 @@ SPOT = "/dev/serial/by-id/usb-Sofar_Ocean_Technologies_Spotter_SPOT-31593C-if00"
 MPR = os.path.expanduser("~/mpv/bin/mpremote")
 OUT = os.path.expanduser("~/bm_bench/n6c")
 MNT = "/mnt/spotsd"
+NODE = "be9c000000000016"
 
 
 def open_port(p):
@@ -93,12 +94,17 @@ def sd_check(con, pulled):
     res = {}
     try:
         for name, (size, sha16) in pulled.items():
-            f = os.path.join(MNT, name)
-            if os.path.exists(f):
+            hits = sorted(glob.glob(os.path.join(MNT, name)))
+            res[name] = False
+            for f in hits[-1:]:
                 d = open(f, "rb").read()
+                print("SDFILE", f[len(MNT) + 1:], len(d), hashlib.sha256(d).hexdigest()[:16])
                 res[name] = len(d) == size and hashlib.sha256(d).hexdigest()[:16] == sha16
-            else:
-                res[name] = False
+        node_dir = os.path.join(MNT, "bm", NODE)
+        for f in sorted(glob.glob(os.path.join(node_dir, "*media.log")))[-1:]:
+            print("MEDIA_LOG", f[len(MNT) + 1:])
+            print(open(f, "rb").read()[-600:].decode("latin-1"))
+        print("NODE_DIR", sorted(os.listdir(node_dir))[-12:] if os.path.isdir(node_dir) else "missing")
     finally:
         sp.run(["sudo", "umount", MNT])
         con.send("reset")
@@ -121,25 +127,26 @@ def main():
     up = con.wait(r"n6: C node up", 90)
     checks.append(("N6 announced itself on the Spotter console", bool(up)))
     clock = con.wait(r"n6: clock set from Spotter: ([^\r\n]+)", 5)
-    pulled = {}
-    for cmd, rec_s, pull_s in (("photo", 60, 600), ("clip", 90, 1500)):
+    pulled = {}      # file on the SD (relative) -> (size, sha16)
+    for cmd, push_s in (("photo", 420), ("clip", 1200)):
         t0 = time.time()
         con.send("bm pub n6/cmd %s 1 1" % cmd)
-        m = con.wait(r"n6: done (\S+) (\d+) B sha256 (\w+) in (\d+) ms\. Copy to Spotter SD: (tftp [^\r\n]+)",
-                     rec_s, fail=r"n6: \w+ FAILED[^\r\n]*")
-        checks.append(("%s recorded on the N6 (%s)" % (cmd, "%.1f s" % (time.time() - t0) if m else "no done line"),
-                       bool(m)))
+        m = con.wait(r"n6: saved (\S+) (\d+) B sha256 (\w+) to Spotter SD (\S+) in (\d+) s \(([\d.]+) kB/s\)",
+                     push_s, fail=r"n6: (\w+ FAILED|WARNING)[^\r\n]*")
+        checks.append(("%s recorded + pushed by the N6 (%s)" % (
+            cmd, "%.0f s total, push %s s at %s kB/s" % (time.time() - t0, m.group(5), m.group(6)) if m else "no saved line"),
+            bool(m)))
         if not m:
             continue
-        name, size, sha16, tftp = m.group(1), int(m.group(2)), m.group(3), m.group(5).strip()
-        t1 = time.time()
-        con.send(tftp)
-        ok = con.wait(r"Tftp complete", pull_s, fail=r"No more retries|Got TFTP error|Error opening file")
-        wall = time.time() - t1
-        checks.append(("%s %s %d B pulled to Spotter SD in %.0f s (%.2f kB/s)" % (
-            cmd, name, size, wall, size / wall / 1000), bool(ok)))
-        if ok:
-            pulled[name] = (size, sha16)
+        name, size, sha16 = m.group(1), int(m.group(2)), m.group(3)
+        pulled["bm/%s/*_%s" % (NODE, name)] = (size, sha16)
+        if cmd == "photo":       # info: can the Spotter's tftp write into a folder?
+            t1 = time.time()
+            con.send("tftp %s %s bm/%s/t_%s" % (NODE, name, NODE, name))
+            ok = con.wait(r"Tftp complete", 600, fail=r"No more retries|Got TFTP error|Error opening file")
+            print("INFO tftp into folder bm/%s/: %s in %.0f s" % (NODE, "complete" if ok else "FAILED", time.time() - t1))
+            if ok:
+                pulled["bm/%s/t_%s" % (NODE, name)] = (size, sha16)
     con.send("bm pub n6/cmd status 1 1")
     st = con.wait(r"n6: status [^\r\n]+", 15)
     print("STATUS", st.group(0) if st else None)

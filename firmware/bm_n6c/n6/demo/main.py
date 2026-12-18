@@ -5,9 +5,12 @@
 #   bm pub n6/cmd clip 1 1      5 s 1080p H.264 clip (8 Mbit/s, ~3 MB)
 #   bm pub n6/cmd status 1 1    clock, files, link counters
 #
-# The N6 records to its own SD card (/sdcard/n6c/), then prints on the Spotter
-# console that it is done, with the size, sha256 and the exact command that
-# copies the file to the Spotter's SD card over TFTP:
+# The N6 records to its own SD card (/sdcard/n6c/), then pushes the file to
+# the Spotter's SD card by itself over the Spotter's "spotter/fappend" topic:
+# it lands in the node's own folder, /bm/be9c000000000016/NNNN_<file>
+# (the Spotter adds the NNNN_ prefix), next to NNNN_media.log, which gets one
+# line per file (name, size, sha256). The Spotter console shows progress and
+# "saved" when it is done. TFTP stays available as the checked fallback:
 #
 #   tftp be9c000000000016 <file> <name on the Spotter SD>
 #
@@ -27,6 +30,9 @@ DIR = "/sdcard/n6c"
 KEEP = 3                       # files kept registered for TFTP (RAM)
 CLIP_S = 5
 CLIP_BITRATE = 8000000
+FAPPEND = "spotter/fappend"
+CHUNK = 960                    # data bytes per fappend pub
+PACE_MS = 110                  # one ~1.1 kB frame per 110 ms: under the 115200 UART
 EPOCH_OFF = 0 if time.gmtime(0)[0] == 1970 else 946684800
 
 clock_set = False
@@ -40,6 +46,13 @@ def say(text):
     except OSError:            # command ring full: try once more shortly
         time.sleep_ms(50)
         bm.spotter_log("n6: " + text)
+
+
+def fprintf(fname, text):
+    """One line to /bm/<node>/NNNN_<fname> on the Spotter SD (spotter/fprintf,
+    the same payload bm_core's spotter_log() builds)."""
+    f, d = fname.encode(), text.encode()
+    bm.pub("spotter/fprintf", struct.pack("<QHHB", 0, len(f), len(d), 1) + f + d + b"\x00", 1, 2)
 
 
 def stamp():
@@ -130,11 +143,45 @@ def clip():
     return name, buf
 
 
+def push(name, buf):
+    """Append buf to <name> on the Spotter SD (spotter/fappend), paced to the
+    link. -> (seconds, frames the stack had to drop while sending)."""
+    fn = name.encode()
+    mv = memoryview(buf)
+    drop0 = bm.stats()["tx_dropped"]
+    t0 = time.ticks_ms()
+    n = (len(buf) + CHUNK - 1) // CHUNK
+    for i in range(n):
+        part = mv[i * CHUNK:(i + 1) * CHUNK]
+        msg = struct.pack("<QHHB", 0, len(fn), len(part), 0) + fn + part
+        while time.ticks_diff(time.ticks_ms(), t0) < i * PACE_MS:
+            time.sleep_ms(5)
+        while True:
+            try:
+                bm.pub(FAPPEND, msg, 1, 2)
+                break
+            except OSError:           # command ring full
+                time.sleep_ms(10)
+        if i and i % 300 == 0:
+            say("%s: %d%% on the Spotter SD" % (name, i * 100 // n))
+    time.sleep_ms(500)                 # let the last frames leave the UART
+    return time.ticks_diff(time.ticks_ms(), t0) / 1000, bm.stats()["tx_dropped"] - drop0
+
+
 def done(name, buf, t0):
     serve(name, buf)
-    say("done %s %d B sha256 %s in %d ms. Copy to Spotter SD: tftp %016x %s %s"
-        % (name, len(buf), sha(buf)[:16], time.ticks_diff(time.ticks_ms(), t0),
-           NODE, name, name))
+    digest = sha(buf)
+    say("recorded %s %d B sha256 %s in %d ms, sending to the Spotter SD"
+        % (name, len(buf), digest[:16], time.ticks_diff(time.ticks_ms(), t0)))
+    secs, dropped = push(name, buf)
+    fprintf("media.log", "%s %d %s" % (name, len(buf), digest))
+    if dropped:
+        say("WARNING %s: %d frames dropped on the N6 link, Spotter copy is bad. "
+            "Use: tftp %016x %s %s" % (name, dropped, NODE, name, name))
+    else:
+        say("saved %s %d B sha256 %s to Spotter SD /bm/%016x/ in %.0f s (%.1f kB/s). "
+            "Fallback: tftp %016x %s %s" % (name, len(buf), digest[:16], NODE, secs,
+                                             len(buf) / secs / 1000, NODE, name, name))
 
 
 def status():
