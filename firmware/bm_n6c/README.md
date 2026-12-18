@@ -74,3 +74,23 @@ lwIP (`BM_N6C_LWIP_ALREADY_INIT`), `bm_node_poll()` from a PendSV slot, and
 the timing gate (heartbeats + TFTP resend timer on time while Python records
 1080p H.264 and runs the detector; `bm_node_stats_t.max_gap_ms` is the
 number).
+
+## P1 + P2 on the N6 (bench run 2, 2026-12-18, nereus001, commit 3331bad)
+
+Firmware: OpenMV PR #3247 (673e0f0c) + this module, GCC 15.2.1, flashed to
+DFU alt 1 with `n6/bench/pi_n6_flash.sh` (backup + readback verify), demo
+firmware restored afterwards from the backup (VERIFY MATCH, Spotter pull OK).
+Node id be9c000000000017 on UART3 at 115200 to the mote.
+
+| Gate | Result |
+|---|---|
+| Regression on our build | camera, H.264 encoder, 19 `/rom` models present |
+| P1 parity | neighbor 29ee0f24d2ebf5ca up; 44/44 spotter_log lines on the Spotter console; Spotter sys_info + config_map requests answered |
+| P1 timing: 1080p H.264 + 1 detector tile/frame | 15.39 fps without bm, 15.29 with bm; bm slot max gap 1 ms; 0 bad frames / overruns / tx drops / heap failures |
+| P2 TFTP: 30 x 130 kB Spotter pulls | 30/30 sha-ok on the Spotter SD; 6.14 kB/s mean (idle 6.13, under load 6.16); MicroPython node was 6.06 |
+| P2 TFTP: 1 MB pull under load | sha-ok, 6.11 kB/s |
+| TFTP counters, whole run | 31 done, 0 aborted, 10 node resends, 0 bad |
+
+Load fps while TFTP was streaming: 14.85 (vs 15.39 idle link), about 3.5 %.
+`max_gap_ms` is the time between slot runs (1 ms soft timer), measured on the
+N6 itself. Spotter-side heartbeat timing was not measured separately.
