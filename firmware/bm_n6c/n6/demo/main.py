@@ -91,14 +91,15 @@ def set_clock(data):
         say("clock set from Spotter: %04d-%02d-%02d %02d:%02d:%02d UTC" % t[:6])
 
 
-def camera(size):
+def camera(size, fps=30, warm=30):
     import csi
     cam = csi.CSI()
     cam.reset()
     cam.pixformat(csi.RGB565)
     cam.framesize(size)
-    cam.framerate(30)
-    for _ in range(30):                # exposure settles
+    if fps:
+        cam.framerate(fps)
+    for _ in range(warm):              # exposure settles
         cam.snapshot()
     return cam
 
@@ -106,8 +107,23 @@ def camera(size):
 def photo():
     say("photo: capturing 2592x1944")
     gc.collect()
-    cam = camera((2592, 1944))
-    jpg = cam.snapshot().to_jpeg(quality=90).bytearray()
+    # Same setup as the MicroPython demo that served max.jpg (no framerate
+    # call, short warm-up). Bench 2026-12-18: with framerate(30) the q90
+    # compress of this frame failed ("Compression Failed!"), so step the
+    # quality down rather than give up.
+    cam = camera((2592, 1944), fps=0, warm=10)
+    im = cam.snapshot()
+    jpg = None
+    for q in (90, 80, 70, 50):
+        try:
+            jpg = im.to_jpeg(quality=q).bytearray()
+            break
+        except OSError as e:
+            say("photo: q%d compress failed (%s), retrying lower" % (q, e))
+            gc.collect()
+            im = cam.snapshot()
+    if jpg is None:
+        raise OSError("JPEG compress failed at every quality")
     name = "img_%s.jpg" % stamp()
     with open(DIR + "/" + name, "wb") as f:
         f.write(jpg)
