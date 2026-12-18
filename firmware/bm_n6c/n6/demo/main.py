@@ -20,6 +20,16 @@
 # Spotter's UTC, GPS-backed when it has a fix) and sets its RTC from it. Until
 # then file names use uptime.
 #
+# HIL soak mode (file /sdcard/n6c/HIL present): on every boot the N6 runs one
+# cycle with KNOWN media instead of the camera: it reads ref/barren.jpg
+# (2592x1944) and ref/barren.h264 (1920x1080, 5 s) from /sdcard/n6c/, checks
+# them against ref/SHA256, writes each to a new hil_NNNN_* file, reads it back
+# and checks it, then serves it and prints the usual done/tftp line. When the
+# Spotter switches the BM bus off (no frames from the mote for BUS_DOWN_S) it
+# waits, and when the bus comes back it resets itself: one boot per Spotter
+# power cycle. (On the bench the N6 is USB-powered, so the reset stands in for
+# the power cut.) Delete the HIL file to get the plain demo back.
+#
 # Escape hatch: /flash/NO_BM. Crash -> /sdcard/n6c/crash.txt.
 # The previous (MicroPython node) boot file is kept as /sdcard/main_mpy_demo.py.
 
@@ -32,6 +42,9 @@ DIR = "/sdcard/n6c"
 KEEP = 3                       # files kept registered for TFTP (RAM)
 CLIP_S = 5
 CLIP_BITRATE = 8000000
+HIL_FLAG = DIR + "/HIL"
+REF = DIR + "/ref"
+BUS_DOWN_S = 20
 EPOCH_OFF = 0 if time.gmtime(0)[0] == 1970 else 946684800
 
 clock_set = False
@@ -167,6 +180,52 @@ def done(name, buf, t0):
            NODE, name, NODE, name))
 
 
+def read_file(path):
+    size = os.stat(path)[6]
+    buf = bytearray(size)
+    with open(path, "rb") as f:
+        f.readinto(buf)
+    return buf
+
+
+def hil_cycle():
+    try:
+        n = int(open(DIR + "/hil_count").read()) + 1
+    except (OSError, ValueError):
+        n = 1
+    with open(DIR + "/hil_count", "w") as f:
+        f.write(str(n))
+    expect = {}
+    for line in open(REF + "/SHA256"):
+        parts = line.split()
+        if len(parts) == 2:
+            expect[parts[1]] = parts[0]
+    say("hil: cycle %d start, clock %s" % (n, stamp() if clock_set else "not set"))
+    for kind, ref in (("img", "barren.jpg"), ("clip", "barren.h264")):
+        t0 = time.ticks_ms()
+        try:
+            src = read_file(REF + "/" + ref)
+            if sha(src) != expect.get(ref):
+                say("hil: ERROR reference %s on the N6 SD is corrupt (sha %s)" % (ref, sha(src)[:16]))
+                continue
+            name = "hil_%04d_%s_%s.%s" % (n, kind, stamp(), ref.split(".")[1])
+            with open(DIR + "/" + name, "wb") as f:
+                f.write(src)
+            del src
+            gc.collect()
+            buf = read_file(DIR + "/" + name)
+            if sha(buf) != expect[ref]:
+                say("hil: ERROR %s read back from the N6 SD differs from %s" % (name, ref))
+                continue
+            done(name, bytes(buf), t0)
+            del buf
+            gc.collect()
+        except Exception as e:
+            say("hil: %s FAILED: %r" % (kind, e))
+            sys.print_exception(e)
+    say("hil: cycle %d files ready" % n)
+
+
 def status():
     s, t = bm.stats(), bm.tftp_stats()
     say("status clock=%s files=%s link rx=%d bad=%d txdrop=%d tftp done=%d aborted=%d"
@@ -203,10 +262,37 @@ def main():
     time.sleep_ms(3000)                            # neighbor up, subs announced
     say("C node up. Commands: bm pub %s photo|clip|status 1 1" % CMD_TOPIC)
     pending = []
+    hil = _exists(HIL_FLAG)
+    if hil:
+        t0 = time.ticks_ms()                       # give the Spotter's time a chance
+        while not clock_set and time.ticks_diff(time.ticks_ms(), t0) < 20000:
+            r = bm.recv()
+            if r and r[1] == UTC_TOPIC:
+                set_clock(r[2])
+            elif r and r[1] == CMD_TOPIC:
+                pending.append(r[2])
+            else:
+                time.sleep_ms(50)
+        hil_cycle()
+    last_rx, last_change, bus_down = bm.stats()["rx_frames"], time.ticks_ms(), False
     while True:
+        if hil:
+            rx = bm.stats()["rx_frames"]
+            now = time.ticks_ms()
+            if rx != last_rx:
+                if bus_down:
+                    print("hil: bus back, resetting for the next cycle")
+                    time.sleep_ms(2000)            # let the bus settle
+                    machine.reset()
+                last_rx, last_change = rx, now
+            elif not bus_down and time.ticks_diff(now, last_change) > BUS_DOWN_S * 1000:
+                bus_down = True
+                print("hil: bus down (no frames for %d s), waiting" % BUS_DOWN_S)
         r = bm.recv()
         if r is None:
             time.sleep_ms(20)
+            if pending:
+                command(pending.pop(0))
             continue
         node, topic, data = r
         if topic == UTC_TOPIC:
