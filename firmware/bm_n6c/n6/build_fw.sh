@@ -49,6 +49,7 @@ PY
 fi
 grep -q "_bm_n6c_bss_start" "$LDS" || { echo "FAIL: ld patch"; exit 1; }
 
+rm -f "$MPYB/frozen_content.c" "$MPYB/frozen_content.o"   # stale frozen qstrs clash with new module qstrs
 cd "$TREE"
 set +e
 make -j8 TARGET=$TARGET OMV_SIGN_BOOT=0 firmware > /tmp/bm_n6c_fw_build.log 2>&1

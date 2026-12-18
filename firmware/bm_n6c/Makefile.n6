@@ -25,6 +25,7 @@ B     ?= build/n6
 include bm_core_srcs.mk
 
 APP_SRCS = src/bm_coop.c src/bm_node.c src/bm_stubs.c src/uart_l2_dev.c \
+           src/bm_tftp_tun.c ../bm_tftp/tftp.c \
            vendor/uart_l2/cobs.c vendor/uart_l2/crc32c.c \
            vendor/uart_l2/frame_codec.c \
            n6/coop_ctx_cm55.c n6/n6_heap.c n6/mini_printf.c n6/mini_libc.c \
@@ -38,7 +39,7 @@ LWIP_SRCS = $(addprefix $(LWIP)/,core/init.c core/def.c core/inet_chksum.c \
 
 # Must match the OpenMV N6 firmware ABI (ports/stm32 flags for OPENMV_N6).
 ARCH = -mthumb -mcpu=cortex-m55 -mtune=cortex-m55 -mfpu=fpv5-d16 -mfloat-abi=hard
-INC  = -Isrc -In6 -Ivendor/uart_l2 $(BM_INC) -I$(LWIP)/include
+INC  = -Isrc -I../bm_tftp -In6 -Ivendor/uart_l2 $(BM_INC) -I$(LWIP)/include
 CFLAGS = $(ARCH) -Os -g -std=gnu11 -ffunction-sections -fdata-sections \
          -fno-builtin-printf -fno-builtin-sprintf -fno-builtin-snprintf \
          -fno-builtin-vsnprintf -MMD $(INC) \

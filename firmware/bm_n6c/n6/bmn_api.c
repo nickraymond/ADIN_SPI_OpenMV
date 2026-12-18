@@ -8,6 +8,7 @@
 #include "bm_config.h"
 #include "bm_coop.h"
 #include "bm_node.h"
+#include "bm_tftp_tun.h"
 #include "bmn_api.h"
 #include "coop_ctx.h"
 #include "messages/neighbors.h"
@@ -135,8 +136,60 @@ int bmn_init(uint64_t node_id, const char *device_name,
         return -(int)err;
     }
     bcmp_neighbor_register_discovery_callback(on_neighbor);
+    // The Spotter's client allows only 4 retries per WHOLE transfer, so the
+    // node resends well before the Spotter's own ~1 s timer (as n6_bm_node.py).
+    int t = bm_tftp_tun_start(400, 15);
+    if (t != 0) {
+        return -100 + t;
+    }
     s_up = 1;
     return 0;
+}
+
+int bmn_tftp_file(const char *name, uint16_t nlen, const uint8_t *data,
+                  uint32_t len) {
+    if (!s_up || s_fatal) {
+        return -1;
+    }
+    return bm_tftp_tun_file(name, nlen, data, len);
+}
+
+void bmn_tftp_clear(void) {
+    bss_zero_once();
+    if (s_up) {
+        bm_tftp_tun_clear();
+    }
+}
+
+int bmn_tftp_config(uint32_t timeout_ms, uint8_t retries) {
+    if (!s_up || s_fatal) {
+        return -1;
+    }
+    return bm_tftp_tun_start(timeout_ms, retries);
+}
+
+void bmn_tftp_get_stats(bmn_tftp_stats_t *o) {
+    bss_zero_once();
+    memset(o, 0, sizeof(*o));
+    if (!s_up) {
+        return;
+    }
+    bm_tftp_tun_stats_t t;
+    bm_tftp_tun_get_stats(&t);
+    o->tun_rx = t.tun_rx;
+    o->tun_bad = t.tun_bad;
+    o->tun_tx = t.tun_tx;
+    o->tun_tx_fail = t.tun_tx_fail;
+    o->done = t.done;
+    o->aborted = t.aborted;
+    o->retx = t.retx;
+    o->bad = t.bad;
+    o->busy = t.busy;
+    o->files = t.files;
+    o->last_bytes = t.last_bytes;
+    o->last_ms = t.last_ms;
+    o->timeout_ms = t.timeout_ms;
+    o->max_retries = t.max_retries;
 }
 
 // Unwind point for a fatal error raised outside a task (in the slot's own

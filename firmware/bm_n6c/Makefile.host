@@ -11,6 +11,7 @@ CC    ?= cc
 include bm_core_srcs.mk
 
 APP_SRCS = src/bm_coop.c src/bm_node.c src/bm_stubs.c src/uart_l2_dev.c \
+           src/bm_tftp_tun.c ../bm_tftp/tftp.c \
            vendor/uart_l2/cobs.c vendor/uart_l2/crc32c.c \
            vendor/uart_l2/frame_codec.c \
            host/coop_ctx_host.c host/main_host.c
@@ -21,7 +22,7 @@ LWIP_SRCS = $(addprefix $(LWIP)/,core/init.c core/def.c core/inet_chksum.c \
     core/ipv6/icmp6.c core/ipv6/inet6.c core/ipv6/ip6.c core/ipv6/ip6_addr.c \
     core/ipv6/ip6_frag.c core/ipv6/mld6.c core/ipv6/nd6.c netif/ethernet.c)
 
-INC = -Isrc -Ivendor/uart_l2 $(BM_INC) -I$(LWIP)/include
+INC = -Isrc -I../bm_tftp -Ivendor/uart_l2 $(BM_INC) -I$(LWIP)/include
 CFLAGS = -MMD -O1 -g -std=gnu11 -DBM_COOP_MIN_STACK=16384u $(INC) -DCBOR_CUSTOM_ALLOC_INCLUDE='"tinycbor_alloc.h"' \
          -DCBOR_PARSER_MAX_RECURSIONS=10
 OURFLAGS = -Wall -Wextra -Werror -Wno-unused-parameter

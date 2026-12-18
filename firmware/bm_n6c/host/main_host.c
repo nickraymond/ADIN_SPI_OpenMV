@@ -30,6 +30,7 @@
 #include "bm_config.h"
 #include "bm_coop.h"
 #include "bm_node.h"
+#include "bm_tftp_tun.h"
 #include "coop_ctx.h"
 #include "device.h"
 #include "l2.h"
@@ -77,6 +78,30 @@ size_t bm_n6c_link_read(uint8_t *buf, size_t max) {
 size_t bm_n6c_link_write(const uint8_t *buf, size_t len) {
     ssize_t n = write(s_fd, buf, len);
     return n > 0 ? (size_t)n : 0;
+}
+
+// ---- P2: TFTP over the udp/<node> tunnel ---------------------------------------
+// --tftp-serve N: serve "rand.bin" (N bytes of pattern) on our tunnel topic.
+// --tftp-get ID --tftp-bytes N: after the neighbor is up, pull rand.bin from
+//   node ID and check every byte against the pattern. --drop-pct P drops P %
+//   of the tunnel packets we receive (exercises the retransmit paths).
+
+static uint8_t pattern_byte(uint32_t i) {
+    return (uint8_t)((i * 2654435761u) >> 13);
+}
+static uint32_t s_get_bad, s_get_bytes;
+
+static int get_write(void *ctx, uint32_t off, const uint8_t *d, uint16_t len) {
+    (void)ctx;
+    for (uint16_t k = 0; k < len; k++) {
+        if (d[k] != pattern_byte(off + k)) {
+            s_get_bad++;
+        }
+    }
+    if (off + len > s_get_bytes) {
+        s_get_bytes = off + len;
+    }
+    return len;
 }
 
 // ---- app ---------------------------------------------------------------------
@@ -164,6 +189,12 @@ static void stats_line(const char *tag) {
                cs.timers_fired, cs.budget_hits, cs.nonblock_fails,
                us.rx_frames, us.rx_bad_frames, us.rx_overruns, us.tx_frames,
                us.tx_dropped, us.tx_ring_peak, s_rx_pubs, s_rx_seq_gaps);
+    bm_tftp_tun_stats_t ts;
+    bm_tftp_tun_get_stats(&ts);
+    bm_n6c_log("TFTP %s tun_rx=%u tun_bad=%u tun_tx=%u tx_fail=%u done=%u "
+               "aborted=%u retx=%u bad=%u busy=%u",
+               tag, ts.tun_rx, ts.tun_bad, ts.tun_tx, ts.tun_tx_fail, ts.done,
+               ts.aborted, ts.retx, ts.bad, ts.busy);
     for (uint32_t i = 0; i < cs.tasks; i++) {
         bm_n6c_log("STACK %-18s %5u / %5u B", cs.name[i], cs.stack_peak[i],
                    cs.stack_size[i]);
@@ -200,6 +231,10 @@ int main(int argc, char **argv) {
     const char *pty_path = NULL, *tty_path = NULL, *pcap_path = NULL;
     double run_s = 30;
     unsigned pubs = 0, pub_ms = 50;
+    uint32_t serve_bytes = 0, get_expect = 0, drop_pct = 0;
+    uint64_t get_node = 0;
+    bool get_started = false, get_reported = false;
+    uint32_t get_t0 = 0;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--node-id")) {
             id = strtoull(argv[i + 1], NULL, 0);
@@ -215,6 +250,14 @@ int main(int argc, char **argv) {
             pubs = (unsigned)atoi(argv[i + 1]);
         } else if (!strcmp(argv[i], "--pub-ms")) {
             pub_ms = (unsigned)atoi(argv[i + 1]);
+        } else if (!strcmp(argv[i], "--tftp-serve")) {
+            serve_bytes = (uint32_t)strtoul(argv[i + 1], NULL, 0);
+        } else if (!strcmp(argv[i], "--tftp-get")) {
+            get_node = strtoull(argv[i + 1], NULL, 0);
+        } else if (!strcmp(argv[i], "--tftp-bytes")) {
+            get_expect = (uint32_t)strtoul(argv[i + 1], NULL, 0);
+        } else if (!strcmp(argv[i], "--drop-pct")) {
+            drop_pct = (uint32_t)atoi(argv[i + 1]);
         } else {
             fprintf(stderr, "unknown arg %s\n", argv[i]);
             return 2;
@@ -252,6 +295,18 @@ int main(int argc, char **argv) {
     }
     bcmp_neighbor_register_discovery_callback(on_neighbor);
     bm_sub("bm_sbc/test", on_pub);
+    if (serve_bytes || get_node) {
+        bm_tftp_tun_start(400, 15);
+        bm_tftp_tun_set_rx_drop_pct(drop_pct);
+    }
+    if (serve_bytes) {
+        uint8_t *f = malloc(serve_bytes);
+        for (uint32_t k = 0; k < serve_bytes; k++) {
+            f[k] = pattern_byte(k);
+        }
+        bm_tftp_tun_file("rand.bin", 8, f, serve_bytes);
+        bm_n6c_log("TFTP serving rand.bin %u B", serve_bytes);
+    }
     bm_n6c_log("bm_n6c host app: setup node=%016" PRIx64, id);
 
     bool acted = false, queried = false, topo_started = false;
@@ -295,6 +350,27 @@ int main(int argc, char **argv) {
             next_pub = now + pub_ms;
             if (sent == pubs) {
                 bm_n6c_log("PUBS_DONE sent=%u", sent);
+            }
+        }
+        if (get_node && !get_started && s_partner && now - s_t0 >= 4000) {
+            get_started = true;
+            get_t0 = now;
+            int rc = bm_tftp_tun_client_get(get_node, "rand.bin", get_write, NULL);
+            bm_n6c_log("TFTP_GET start from %016" PRIx64 " rc=%d", get_node, rc);
+        }
+        if (get_started && !get_reported) {
+            uint32_t rcv;
+            const char *err;
+            tftp_client_state cs = bm_tftp_tun_client_state(&rcv, &err);
+            if (cs == TFTP_C_DONE || cs == TFTP_C_FAILED) {
+                get_reported = true;
+                uint32_t ms = now - get_t0;
+                bool ok = cs == TFTP_C_DONE && s_get_bad == 0 &&
+                          s_get_bytes == get_expect && rcv == get_expect;
+                bm_n6c_log("TFTP_GET_RESULT %s bytes=%u expect=%u bad=%u ms=%u "
+                           "rate=%.1f kB/s err=%s",
+                           ok ? "PASS" : "FAIL", rcv, get_expect, s_get_bad, ms,
+                           ms ? rcv / (double)ms : 0.0, err);
             }
         }
         if ((int32_t)(now - next_stats) >= 0) {

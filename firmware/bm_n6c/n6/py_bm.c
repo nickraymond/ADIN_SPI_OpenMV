@@ -13,6 +13,13 @@
 //   bm.spotter_log("hello from C")
 //   bm.recv() -> (node_id, topic, data) | None
 //   bm.stats() -> dict ; bm.log() -> str ; bm.reset_gap()
+//   bm.tftp_file("snap.jpg", buf)   # serve buf (bytes/bytearray) by name
+//   bm.tftp_file("snap.jpg")        # stop serving it; OSError(EBUSY) while
+//                                   # it is being sent: retry later
+//   bm.tftp_config(400, 15) ; bm.tftp_stats() -> dict
+// TFTP files are read in place by the stack (no copy). The module keeps a
+// reference to each buffer so the GC cannot free it; do not resize a
+// bytearray that is registered. Soft reset drops the whole table.
 //
 // The UART is owned by the stack once bm.init() has it: RX bytes come from
 // MicroPython's IRQ ring (uart_rx_any/uart_rx_char), TX goes straight into
@@ -116,9 +123,24 @@ static void on_rx(uint64_t node, const char *topic, uint16_t tlen,
 
 static soft_timer_entry_t s_timer;
 static bool s_started;
+static bool s_files_live;   // TFTP files registered since the UART came up
 
 static void slot(soft_timer_entry_t *self) {
     (void)self;
+    // Soft reset deinits every UART (and frees the GC heap the TFTP files
+    // live in). The UART going dead is our soft-reset signal: drop the file
+    // table before the stack can read a freed buffer.
+    if (s_files_live && !uart_live()) {
+        bmn_tftp_clear();
+        s_files_live = false;
+    }
+    // The firmware sets MSPLIM (MSP stack limit) to the bottom of its main
+    // stack. The coop task stacks live elsewhere (heap in DRAM), and this
+    // slot runs in PendSV on the MSP, so lift the limit while the stack
+    // runs and put it back after.
+    uint32_t msplim;
+    __asm volatile("mrs %0, msplim" : "=r"(msplim));
+    __asm volatile("msr msplim, %0" ::"r"(0u));
     while (s_cmd_tail != s_cmd_head) {
         Msg *m = &s_cmd[s_cmd_tail % CMD_SLOTS];
         if (m->kind == 1) {
@@ -132,6 +154,7 @@ static void slot(soft_timer_entry_t *self) {
         s_cmd_tail++;
     }
     bmn_poll();
+    __asm volatile("msr msplim, %0" ::"r"(msplim));
 }
 
 // ---- Python API ---------------------------------------------------------------
@@ -139,12 +162,6 @@ static void slot(soft_timer_entry_t *self) {
 static mp_obj_t bm_init(mp_obj_t uart_in, mp_obj_t node_in) {
     if (!mp_obj_is_type(uart_in, &machine_uart_type)) {
         mp_raise_TypeError(MP_ERROR_TEXT("bm.init: need a machine.UART"));
-    }
-    uint32_t msplim;
-    __asm volatile("mrs %0, msplim" : "=r"(msplim));
-    if (msplim != 0) {
-        mp_raise_msg(&mp_type_RuntimeError,
-                     MP_ERROR_TEXT("bm.init: MSPLIM set, coop stacks would fault"));
     }
     machine_uart_obj_t *u = MP_OBJ_TO_PTR(uart_in);
     uint64_t node_id = 0;
@@ -317,6 +334,85 @@ static mp_obj_t bm_stats(void) {
 }
 static MP_DEFINE_CONST_FUN_OBJ_0(bm_stats_obj, bm_stats);
 
+// ---- TFTP ---------------------------------------------------------------------
+
+MP_REGISTER_ROOT_POINTER(mp_obj_t bm_tftp_bufs);
+
+static mp_obj_t bm_tftp_file(size_t n_args, const mp_obj_t *args) {
+    if (!s_started || !uart_live()) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("bm: call bm.init first"));
+    }
+    size_t nlen;
+    const char *name = mp_obj_str_get_data(args[0], &nlen);
+    mp_buffer_info_t b = {0};
+    bool add = n_args > 1 && args[1] != mp_const_none;
+    if (add) {
+        mp_get_buffer_raise(args[1], &b, MP_BUFFER_READ);
+    }
+    if (!s_files_live) {
+        // first file since bm.init / soft reset: any old dict is from a
+        // previous GC heap, never touch it
+        MP_STATE_PORT(bm_tftp_bufs) = mp_obj_new_dict(4);
+    }
+    MICROPY_PY_PENDSV_ENTER;
+    int rc = bmn_tftp_file(name, (uint16_t)nlen, add ? b.buf : NULL, (uint32_t)b.len);
+    if (rc == 0) {
+        s_files_live = true;
+    }
+    MICROPY_PY_PENDSV_EXIT;
+    if (rc == -16) {
+        mp_raise_OSError(MP_EBUSY);
+    } else if (rc == -28) {
+        mp_raise_OSError(MP_ENOSPC);
+    } else if (rc != 0) {
+        mp_raise_msg_varg(&mp_type_ValueError, MP_ERROR_TEXT("bm.tftp_file: rc %d"), rc);
+    }
+    // keep the buffer alive exactly as long as the stack may read it
+    mp_obj_t d = MP_STATE_PORT(bm_tftp_bufs);
+    if (add) {
+        mp_obj_dict_store(d, args[0], args[1]);
+    } else if (mp_obj_dict_get_map(d)->used) {
+        mp_map_lookup(mp_obj_dict_get_map(d), args[0], MP_MAP_LOOKUP_REMOVE_IF_FOUND);
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(bm_tftp_file_obj, 1, 2, bm_tftp_file);
+
+static mp_obj_t bm_tftp_config(mp_obj_t tmo_in, mp_obj_t retries_in) {
+    MICROPY_PY_PENDSV_ENTER;
+    int rc = bmn_tftp_config(mp_obj_get_int(tmo_in), mp_obj_get_int(retries_in));
+    MICROPY_PY_PENDSV_EXIT;
+    if (rc != 0) {
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("bm: call bm.init first"));
+    }
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_2(bm_tftp_config_obj, bm_tftp_config);
+
+static mp_obj_t bm_tftp_stats(void) {
+    bmn_tftp_stats_t s;
+    MICROPY_PY_PENDSV_ENTER;
+    bmn_tftp_get_stats(&s);
+    MICROPY_PY_PENDSV_EXIT;
+    mp_obj_t d = mp_obj_new_dict(16);
+    KV(tun_rx, s.tun_rx);
+    KV(tun_bad, s.tun_bad);
+    KV(tun_tx, s.tun_tx);
+    KV(tun_tx_fail, s.tun_tx_fail);
+    KV(done, s.done);
+    KV(aborted, s.aborted);
+    KV(retx, s.retx);
+    KV(bad, s.bad);
+    KV(busy, s.busy);
+    KV(files, s.files);
+    KV(last_bytes, s.last_bytes);
+    KV(last_ms, s.last_ms);
+    KV(timeout_ms, s.timeout_ms);
+    KV(max_retries, s.max_retries);
+    return d;
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(bm_tftp_stats_obj, bm_tftp_stats);
+
 static const mp_rom_map_elem_t bm_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_bm) },
     { MP_ROM_QSTR(MP_QSTR_init), MP_ROM_PTR(&bm_init_obj) },
@@ -327,6 +423,9 @@ static const mp_rom_map_elem_t bm_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_log), MP_ROM_PTR(&bm_log_obj) },
     { MP_ROM_QSTR(MP_QSTR_stats), MP_ROM_PTR(&bm_stats_obj) },
     { MP_ROM_QSTR(MP_QSTR_reset_gap), MP_ROM_PTR(&bm_reset_gap_obj) },
+    { MP_ROM_QSTR(MP_QSTR_tftp_file), MP_ROM_PTR(&bm_tftp_file_obj) },
+    { MP_ROM_QSTR(MP_QSTR_tftp_config), MP_ROM_PTR(&bm_tftp_config_obj) },
+    { MP_ROM_QSTR(MP_QSTR_tftp_stats), MP_ROM_PTR(&bm_tftp_stats_obj) },
 };
 static MP_DEFINE_CONST_DICT(bm_globals, bm_globals_table);
 

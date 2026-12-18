@@ -6,3 +6,7 @@ bmn_spotter_log
 bmn_get_stats
 bmn_reset_gap
 bmn_log_read
+bmn_tftp_file
+bmn_tftp_clear
+bmn_tftp_config
+bmn_tftp_get_stats

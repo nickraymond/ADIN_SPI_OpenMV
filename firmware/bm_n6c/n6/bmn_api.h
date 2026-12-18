@@ -50,6 +50,20 @@ void bmn_get_stats(bmn_stats_t *out);
 void bmn_reset_gap(void);
 size_t bmn_log_read(char *buf, size_t max);
 
+// TFTP read server on the udp/<node id> tunnel (src/bm_tftp_tun.h).
+// Started by bmn_init (400 ms resend, 15 retries). Files are buffers the
+// caller keeps alive; call with PendSV masked (the slot must not run).
+typedef struct {
+    uint32_t tun_rx, tun_bad, tun_tx, tun_tx_fail;
+    uint32_t done, aborted, retx, bad, busy, files;
+    uint32_t last_bytes, last_ms, timeout_ms, max_retries;
+} bmn_tftp_stats_t;
+int bmn_tftp_file(const char *name, uint16_t nlen, const uint8_t *data,
+                  uint32_t len);   // data NULL removes; -16 busy, -28 full
+void bmn_tftp_clear(void);
+int bmn_tftp_config(uint32_t timeout_ms, uint8_t retries);
+void bmn_tftp_get_stats(bmn_tftp_stats_t *out);
+
 // imported from the firmware side (py_bm.c)
 size_t bm_n6c_link_read(uint8_t *buf, size_t max);
 size_t bm_n6c_link_write(const uint8_t *buf, size_t len);
