@@ -1,0 +1,5 @@
+Byte-identical copies of bristlemouth/bm_sbc src/transports/uart_l2/
+{cobs,crc32c,frame_codec}.{c,h} at bm_sbc 49bb06c5e3cc881b1e8595787b36998af7687a36
+(SBC Critical Operations (#33)). This is the codec bm_sbc's --uart gateway and
+the native_serial_bridge mote speak (docs/uart-gateway.md there):
+COBS([len_hi len_lo] L2 [CRC-32C BE]) 0x00. Not modified.

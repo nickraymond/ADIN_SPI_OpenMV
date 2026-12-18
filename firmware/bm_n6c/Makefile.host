@@ -1,0 +1,65 @@
+# Makefile.host -- Phase 0 desk build of bm_n6c (bm_core on bm_coop,
+# single thread, lwIP NO_SYS, uart_l2 over a pty). Run ./deps.sh first.
+#   make -f Makefile.host            -> build/host/bm_n6c_host
+#   make -f Makefile.host test       -> host unit tests for bm_coop
+
+BM    ?= deps/bm_core
+LWIP  ?= deps/lwip/src
+B     ?= build/host
+CC    ?= cc
+
+include bm_core_srcs.mk
+
+APP_SRCS = src/bm_coop.c src/bm_node.c src/bm_stubs.c src/uart_l2_dev.c \
+           vendor/uart_l2/cobs.c vendor/uart_l2/crc32c.c \
+           vendor/uart_l2/frame_codec.c \
+           host/coop_ctx_host.c host/main_host.c
+
+LWIP_SRCS = $(addprefix $(LWIP)/,core/init.c core/def.c core/inet_chksum.c \
+    core/ip.c core/mem.c core/memp.c core/netif.c core/pbuf.c core/raw.c \
+    core/stats.c core/sys.c core/timeouts.c core/udp.c core/ipv6/ethip6.c \
+    core/ipv6/icmp6.c core/ipv6/inet6.c core/ipv6/ip6.c core/ipv6/ip6_addr.c \
+    core/ipv6/ip6_frag.c core/ipv6/mld6.c core/ipv6/nd6.c netif/ethernet.c)
+
+INC = -Isrc -Ivendor/uart_l2 $(BM_INC) -I$(LWIP)/include
+CFLAGS = -MMD -O1 -g -std=gnu11 -DBM_COOP_MIN_STACK=16384u $(INC) -DCBOR_CUSTOM_ALLOC_INCLUDE='"tinycbor_alloc.h"' \
+         -DCBOR_PARSER_MAX_RECURSIONS=10
+OURFLAGS = -Wall -Wextra -Werror -Wno-unused-parameter
+
+OBJ = $(B)/obj
+APP_OBJS  = $(patsubst %.c,$(OBJ)/app/%.o,$(APP_SRCS))
+BM_OBJS   = $(patsubst $(BM)/%.c,$(OBJ)/bm/%.o,$(BM_SRCS))
+LWIP_OBJS = $(patsubst $(LWIP)/%.c,$(OBJ)/lwip/%.o,$(LWIP_SRCS))
+
+$(B)/bm_n6c_host: $(APP_OBJS) $(BM_OBJS) $(LWIP_OBJS)
+	$(CC) -o $@ $^ -lutil
+
+$(OBJ)/app/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(OURFLAGS) -c $< -o $@
+
+# bm_lwip.c is the one bm_core file built with the NO_SYS shim
+$(OBJ)/bm/network/bm_lwip.o: $(BM)/network/bm_lwip.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -include src/lwip_nosys_shim.h -c $< -o $@
+
+$(OBJ)/bm/%.o: $(BM)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ)/lwip/%.o: $(LWIP)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+test: $(B)/test_coop
+	$(B)/test_coop
+
+$(B)/test_coop: host/test_coop.c src/bm_coop.c host/coop_ctx_host.c
+	@mkdir -p $(B)
+	$(CC) $(CFLAGS) $(OURFLAGS) -o $@ $^
+
+clean:
+	rm -rf $(B)
+
+.PHONY: test clean
+-include $(shell find $(B) -name "*.d" 2>/dev/null)
