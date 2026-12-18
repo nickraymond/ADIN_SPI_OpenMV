@@ -128,25 +128,24 @@ def main():
     checks.append(("N6 announced itself on the Spotter console", bool(up)))
     clock = con.wait(r"n6: clock set from Spotter: ([^\r\n]+)", 5)
     pulled = {}      # file on the SD (relative) -> (size, sha16)
-    for cmd, push_s in (("photo", 420), ("clip", 1200)):
+    for cmd, rec_s, pull_s in (("photo", 60, 600), ("clip", 90, 1500)):
         t0 = time.time()
         con.send("bm pub n6/cmd %s 1 1" % cmd)
-        m = con.wait(r"n6: saved (\S+) (\d+) B sha256 (\w+) to Spotter SD (\S+) in (\d+) s \(([\d.]+) kB/s\)",
-                     push_s, fail=r"n6: (\w+ FAILED|WARNING)[^\r\n]*")
-        checks.append(("%s recorded + pushed by the N6 (%s)" % (
-            cmd, "%.0f s total, push %s s at %s kB/s" % (time.time() - t0, m.group(5), m.group(6)) if m else "no saved line"),
-            bool(m)))
+        m = con.wait(r"n6: done (\S+) (\d+) B sha256 (\w+) in (\d+) ms\. Copy to Spotter SD: (tftp [^\r\n]+)",
+                     rec_s, fail=r"n6: \w+ FAILED[^\r\n]*")
+        checks.append(("%s recorded on the N6 (%s)" % (cmd, "%.1f s" % (time.time() - t0) if m else "no done line"),
+                       bool(m)))
         if not m:
             continue
-        name, size, sha16 = m.group(1), int(m.group(2)), m.group(3)
-        pulled["bm/%s/*_%s" % (NODE, name)] = (size, sha16)
-        if cmd == "photo":       # info: can the Spotter's tftp write into a folder?
-            t1 = time.time()
-            con.send("tftp %s %s bm/%s/t_%s" % (NODE, name, NODE, name))
-            ok = con.wait(r"Tftp complete", 600, fail=r"No more retries|Got TFTP error|Error opening file")
-            print("INFO tftp into folder bm/%s/: %s in %.0f s" % (NODE, "complete" if ok else "FAILED", time.time() - t1))
-            if ok:
-                pulled["bm/%s/t_%s" % (NODE, name)] = (size, sha16)
+        name, size, sha16, tftp = m.group(1), int(m.group(2)), m.group(3), m.group(5).strip()
+        t1 = time.time()
+        con.send(tftp)
+        ok = con.wait(r"Tftp complete", pull_s, fail=r"No more retries|Got TFTP error|Error opening file")
+        wall = time.time() - t1
+        checks.append(("%s %s %d B copied into bm/%s/ in %.0f s (%.2f kB/s)" % (
+            cmd, name, size, NODE, wall, size / wall / 1000), bool(ok)))
+        if ok:
+            pulled["bm/%s/%s" % (NODE, name)] = (size, sha16)
     con.send("bm pub n6/cmd status 1 1")
     st = con.wait(r"n6: status [^\r\n]+", 15)
     print("STATUS", st.group(0) if st else None)
