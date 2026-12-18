@@ -17,8 +17,10 @@
 # (bench 2026-12-18: 680 kB and 3 MB pushed, nothing written).
 #
 # The clock comes from the Spotter: the N6 listens to "spotter/utc-time" (the
-# Spotter's UTC, GPS-backed when it has a fix) and sets its RTC from it. Until
-# then file names use uptime.
+# Spotter's UTC, GPS-backed when it has a fix) and sets its RTC from it. The
+# RTC keeps running through a reset, so when no Spotter time arrives the N6
+# falls back to it if it was set since power-up (year >= 2026). Otherwise file
+# names use uptime (up<N>).
 #
 # HIL soak mode (file /sdcard/n6c/HIL present): on every boot the N6 runs one
 # cycle with KNOWN media instead of the camera: it reads ref/barren.jpg
@@ -101,6 +103,23 @@ def set_clock(data):
     if not clock_set:
         clock_set = True
         say("clock set from Spotter: %04d-%02d-%02d %02d:%02d:%02d UTC" % t[:6])
+
+
+def rtc_fallback():
+    """The N6 RTC keeps running through machine.reset() (backup domain), so a
+    clock the Spotter set before the reset is still good. Use it when the
+    Spotter's time does not arrive (soak 2026-12-18: utc-time came only in
+    cycles 1-3, later files were named up<N>). A year before 2026 means the
+    RTC was never set since power-up."""
+    global clock_set
+    if clock_set:
+        return
+    t = time.gmtime()
+    if t[0] >= 2026:
+        clock_set = True
+        say("clock from N6 RTC (set by Spotter before reset): %04d-%02d-%02d %02d:%02d:%02d UTC" % t[:6])
+    else:
+        say("clock not set: no Spotter time and N6 RTC unset (year %d)" % t[0])
 
 
 def camera(size, fps=30, warm=30):
@@ -273,7 +292,10 @@ def main():
                 pending.append(r[2])
             else:
                 time.sleep_ms(50)
+        rtc_fallback()
         hil_cycle()
+    else:
+        rtc_fallback()                             # Spotter time still wins when it comes
     last_rx, last_change, bus_down = bm.stats()["rx_frames"], time.ticks_ms(), False
     while True:
         if hil:
