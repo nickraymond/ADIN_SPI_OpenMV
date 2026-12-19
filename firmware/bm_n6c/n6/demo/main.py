@@ -45,6 +45,7 @@ KEEP = 3                       # files kept registered for TFTP (RAM)
 CLIP_S = 5
 CLIP_BITRATE = 8000000
 HIL_FLAG = DIR + "/HIL"
+LINK_LOG = DIR + "/hil_link"   # one line: link counters of the last cycle, whole bus window
 REF = DIR + "/ref"
 BUS_DOWN_S = 20
 EPOCH_OFF = 0 if time.gmtime(0)[0] == 1970 else 946684800
@@ -220,6 +221,10 @@ def hil_cycle():
         if len(parts) == 2:
             expect[parts[1]] = parts[0]
     say("hil: cycle %d start, clock %s" % (n, stamp() if clock_set else "not set"))
+    try:                           # counters of the last cycle, saved at its bus-down
+        say("hil: last cycle link " + open(LINK_LOG).read().strip())
+    except OSError:
+        pass
     for kind, ref in (("img", "barren.jpg"), ("clip", "barren.h264")):
         t0 = time.ticks_ms()
         try:
@@ -243,7 +248,6 @@ def hil_cycle():
             say("hil: %s FAILED: %r" % (kind, e))
             sys.print_exception(e)
     say("hil: cycle %d files ready" % n)
-    status()                       # link counters per cycle (rx bad frames)
 
 
 def status():
@@ -310,6 +314,12 @@ def main():
                 last_rx, last_change = rx, now
             elif not bus_down and time.ticks_diff(now, last_change) > BUS_DOWN_S * 1000:
                 bus_down = True
+                # The bus is off, so nothing can reach the Spotter now: keep the
+                # whole window's counters on the N6 SD and report them next boot.
+                s, t = bm.stats(), bm.tftp_stats()
+                with open(LINK_LOG, "w") as f:
+                    f.write("rx=%d bad=%d txdrop=%d tftp done=%d aborted=%d\n"
+                            % (s["rx_frames"], s["rx_bad_frames"], s["tx_dropped"], t["done"], t["aborted"]))
                 print("hil: bus down (no frames for %d s), waiting" % BUS_DOWN_S)
         r = bm.recv()
         if r is None:
