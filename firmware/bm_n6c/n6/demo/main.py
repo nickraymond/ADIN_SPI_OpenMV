@@ -243,6 +243,7 @@ def hil_cycle():
             say("hil: %s FAILED: %r" % (kind, e))
             sys.print_exception(e)
     say("hil: cycle %d files ready" % n)
+    status()                       # link counters per cycle (rx bad frames)
 
 
 def status():
