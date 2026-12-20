@@ -1,0 +1,23 @@
+# N6 C-node soak log
+
+One line per change to the soak, so a new bug can be tied to what changed.
+Cycle numbers are the N6's `/sdcard/n6c/hil_count` (shared by all phases).
+
+| Phase | From (UTC) | Cycles | What runs each Spotter power cycle | Firmware / main.py | Spotter power schedule |
+|---|---|---|---|---|---|
+| hil0 | 2026-12-18 06:07 | 1-20 | Known reference media (barren.jpg 2592x1944, barren.h264 5 s 1080p) copied on the N6 SD, served, Pi types the tftp lines | firmware_bm_n6c_p1.bin / 8a5a858 | 14 min on / 29 min |
+| hil1 | 2026-12-18 18:30 | 25-65 | Same + clock falls back to the N6 RTC | p1 / 0d6477d | 14 / 29 |
+| hil2 | 2026-12-19 14:59 | 68-~125 | Same + whole-window link counters saved at bus-down | p1 / 8e26f9d | 14 / 29 |
+| hil3 | 2026-12-20 ~17:45 | ~126- | Same + BADFRAME/RXOVERRUN diagnostics | diag1 / 16c6114 | 14 / 29 |
+| live1 | 2026-12-20 (set at install) | next | REAL camera: standard 2592x1944 photo (auto exposure) + HDR photo (exposure bracket auto/3 and auto*3, gain locked, 50/50 blend on the N6) + 5 s 1080p H.264 clip; files live_NNNN_{std,hdr,clip}_<UTC>.*; flag /sdcard/n6c/LIVE | diag1 / (this commit) | 25 min on / 40 min (3 files ~1000 s of transfer) |
+
+Known before live1 (so not new): 1 bad UART frame per 4 h during the Spotter's
+"Network configuration change detected"; bridge v0.13.12 crash (Reason 2, PC
+0x20077444) about 1 per 30 h, mid clip pull; each daily verifier run resets
+the Spotter and costs the next clip (short window).
+
+Notes on live1: the camera is still in its box (dark scene) until Nick moves
+it. HDR here is a software exposure bracket: the PS5520 driver in this build
+has no sensor HDR mode (only automatic local tone mapping). The verifier
+checks live files against the size + sha256 prefix in the N6's done line
+(no reference file exists for camera media).

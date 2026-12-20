@@ -49,7 +49,7 @@ def main():
     sp.run(["sudo", "mount", "-t", "vfat", "-o", "ro", "/dev/sda1", MNT], check=True)
     files, sd_free = {}, None
     try:
-        for f in sorted(glob.glob(os.path.join(MNT, "bm", NODE, "hil_*"))):
+        for f in sorted(glob.glob(os.path.join(MNT, "bm", NODE, "*_*"))):
             d = open(f, "rb").read()
             files[os.path.basename(f)] = (len(d), hashlib.sha256(d).hexdigest())
         df = sp.run(["df", "-B1", "--output=size,avail", MNT], capture_output=True, text=True).stdout.split()
@@ -57,6 +57,24 @@ def main():
     finally:
         sp.run(["sudo", "umount", MNT])
         say("reset", 1)
+    # live_* files (camera media, no reference): check them against what the
+    # N6 said in its done line (size + first 16 hex of sha256).
+    said = {e["name"]: (e["size"], e["sha16"]) for e in events if e["kind"] == "ready"}
+    live = {}
+    for name, (size, sha) in files.items():
+        m = re.match(r"live_(\d+)_(std|hdr|clip)_", name)
+        if not m:
+            continue
+        want = said.get(name)
+        v = "OK" if want == (size, sha[:16]) else ("BAD %d B %s" % (size, sha[:16]) if want else "no done line")
+        live.setdefault(int(m.group(1)), {})[m.group(2)] = v
+    if live:
+        print("live cycle | std | hdr | clip")
+        for c in sorted(live):
+            print("%5d | %s | %s | %s" % (c, live[c].get("std", "missing"), live[c].get("hdr", "missing"),
+                                          live[c].get("clip", "missing")))
+    live_ok = sum(v == "OK" for c in live.values() for v in c.values())
+    live_bad = sum(v != "OK" for c in live.values() for v in c.values())
     cycles = {}
     for name, (size, sha) in files.items():
         m = re.match(r"hil_(\d+)_(img|clip)_", name)
@@ -70,6 +88,7 @@ def main():
     failed = [e for e in events if e["kind"] in ("pull_failed", "pull_timeout")]
     errors = [e["text"] for e in events if e["kind"] == "n6" and ("ERROR" in e["text"] or "FAILED" in e["text"])]
     starts = [e["text"] for e in events if e["kind"] == "n6" and e["text"].startswith("hil: cycle") and "start" in e["text"]]
+    live_starts = [e["text"] for e in events if e["kind"] == "n6" and e["text"].startswith("live: cycle") and "start" in e["text"]]
     print("cycle | img | clip")
     for c in sorted(cycles):
         print("%5d | %s | %s" % (c, cycles[c].get("img", "missing"), cycles[c].get("clip", "missing")))
@@ -77,10 +96,12 @@ def main():
     n_bad = sum(v.startswith("BAD") for c in cycles.values() for v in c.values())
     summary = dict(cycles_started=len(starts), files_ready=len(ready), pulls_ok=len(pulled),
                    pulls_failed=len(failed), sd_files=len(files), sd_ok=n_ok, sd_bad=n_bad,
-                   n6_errors=errors, failed=failed[:20], sd_free=sd_free)
+                   n6_errors=errors, failed=failed[:20], sd_free=sd_free,
+                   live_cycles=len(live), live_ok=live_ok, live_bad=live_bad)
     print(json.dumps(summary, indent=1))
     json.dump(dict(summary=summary, cycles=cycles), open(os.path.join(OUT, "verify.json"), "w"), indent=1)
-    print("VERDICT", "PASS" if n_bad == 0 and not errors and not failed and n_ok == 2 * len(starts) else "CHECK")
+    print("VERDICT", "PASS" if n_bad == 0 and live_bad == 0 and not errors and not failed
+          and n_ok == 2 * len(starts) and live_ok == 3 * len(live_starts) else "CHECK")
 
 
 main()

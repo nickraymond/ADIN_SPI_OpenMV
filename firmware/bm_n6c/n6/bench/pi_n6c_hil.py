@@ -16,7 +16,7 @@ import json, os, re, select, sys, termios, time
 SPOT = "/dev/serial/by-id/usb-Sofar_Ocean_Technologies_Spotter_SPOT-31593C-if00"
 OUT = os.path.expanduser("~/bm_bench/n6c/hil")
 DONE = re.compile(rb"n6: done (\S+) (\d+) B sha256 (\w+) in (\d+) ms\. Copy to Spotter SD: (tftp [^\r\n]+)")
-N6EVT = re.compile(rb"n6: (hil: [^\r\n]+|C node up[^\r\n]*|clock set[^\r\n]*|[^\r\n]*(?:FAILED|ERROR)[^\r\n]*)")
+N6EVT = re.compile(rb"n6: ((?:hil|live): [^\r\n]+|link [^\r\n]+|C node up[^\r\n]*|clock set[^\r\n]*|[^\r\n]*(?:FAILED|ERROR)[^\r\n]*)")
 OK = re.compile(rb"Tftp complete")
 BAD = re.compile(rb"No more retries|Got TFTP error|Error opening file")
 PULL_TIMEOUT_S = 900

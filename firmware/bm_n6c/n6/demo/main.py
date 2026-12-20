@@ -45,6 +45,9 @@ KEEP = 3                       # files kept registered for TFTP (RAM)
 CLIP_S = 5
 CLIP_BITRATE = 8000000
 HIL_FLAG = DIR + "/HIL"
+LIVE_FLAG = DIR + "/LIVE"      # live soak: real camera media each cycle (wins over HIL)
+LIVE_VER = "live1"             # soak phase tag, said every cycle (Nick: mark the change)
+HDR_EV = 3                     # bracket: auto exposure / HDR_EV and x HDR_EV
 BADFRAMES = DIR + "/badframes.log"   # every BADFRAME/RXOVERRUN line, appended
 LINK_LOG = DIR + "/hil_link"   # one line: link counters of the last cycle, whole bus window
 REF = DIR + "/ref"
@@ -235,6 +238,103 @@ def read_file(path):
     return buf
 
 
+def jpeg(im, tag):
+    for q in (90, 80, 70, 50):
+        try:
+            return im.to_jpeg(quality=q).bytearray()
+        except OSError as e:
+            say("%s: q%d compress failed (%s), retrying lower" % (tag, q, e))
+            gc.collect()
+    raise OSError("%s: JPEG compress failed at every quality" % tag)
+
+
+def photo_pair():
+    """A standard photo and an HDR photo of the same scene, 2592x1944.
+
+    Standard = one frame at the camera's own auto exposure. HDR = exposure
+    bracket fused on the N6: lock gain and exposure, take a short (auto/3) and
+    a long (auto*3) frame, blend them 50/50. The PS5520 driver in this build
+    has no sensor HDR mode to switch on (only automatic local tone mapping),
+    so the bracket is done in software. Returns [(kind, jpg, info)]."""
+    say("photo: capturing standard + HDR 2592x1944")
+    gc.collect()
+    cam = camera((2592, 1944), fps=0, warm=10)
+    out = []
+    im = cam.snapshot()
+    e_auto = cam.exposure_us()
+    try:
+        g_auto = cam.gain_db()
+    except Exception:
+        g_auto = 0.0
+    out.append(("std", jpeg(im, "std"), "exp %d us gain %.1f dB" % (e_auto, g_auto)))
+    del im
+    gc.collect()
+    try:
+        cam.auto_gain(False, gain_db=g_auto)
+        shots = []
+        for e in (max(e_auto // HDR_EV, 10), e_auto * HDR_EV):
+            cam.auto_exposure(False, exposure_us=e)
+            for _ in range(3):                         # let the new exposure land
+                cam.snapshot()
+            got = cam.exposure_us()
+            im = cam.snapshot()
+            shots.append((got, im.copy() if not shots else im))
+        (e_lo, short), (e_hi, long_) = shots
+        long_.draw_image(short, 0, 0, alpha=128)       # 50/50 blend into the long frame
+        out.append(("hdr", jpeg(long_, "hdr"),
+                    "bracket %d/%d us (asked %d/%d) gain %.1f dB" % (e_lo, e_hi, e_auto // HDR_EV, e_auto * HDR_EV, g_auto)))
+        del shots, short, long_
+    except Exception as e:                         # keep the standard photo
+        say("photo: HDR FAILED: %r" % (e,))
+        sys.print_exception(e)
+        shots = short = long_ = None
+    cam.auto_exposure(True)
+    cam.auto_gain(True)
+    del cam
+    gc.collect()
+    return out
+
+
+def live_cycle():
+    try:
+        n = int(open(DIR + "/hil_count").read()) + 1
+    except (OSError, ValueError):
+        n = 1
+    with open(DIR + "/hil_count", "w") as f:
+        f.write(str(n))
+    say("live: cycle %d start (%s), clock %s" % (n, LIVE_VER, stamp() if clock_set else "not set"))
+    try:
+        say("live: last cycle link " + open(LINK_LOG).read().strip())
+    except OSError:
+        pass
+    st = stamp()
+    t0 = time.ticks_ms()
+    try:
+        for kind, jpg, info in photo_pair():
+            name = "live_%04d_%s_%s.jpg" % (n, kind, st)
+            with open(DIR + "/" + name, "wb") as f:
+                f.write(jpg)
+            say("live: %s %s" % (name, info))
+            done(name, bytes(jpg), t0)
+            del jpg
+            gc.collect()
+    except Exception as e:
+        say("live: photo FAILED: %r" % (e,))
+        sys.print_exception(e)
+    t0 = time.ticks_ms()
+    try:
+        cname, buf = clip()
+        name = "live_%04d_clip_%s.h264" % (n, st)
+        os.rename(DIR + "/" + cname, DIR + "/" + name)
+        done(name, buf, t0)
+        del buf
+    except Exception as e:
+        say("live: clip FAILED: %r" % (e,))
+        sys.print_exception(e)
+    gc.collect()
+    say("live: cycle %d files ready" % n)
+
+
 def hil_cycle():
     try:
         n = int(open(DIR + "/hil_count").read()) + 1
@@ -313,7 +413,8 @@ def main():
     time.sleep_ms(3000)                            # neighbor up, subs announced
     say("C node up. Commands: bm pub %s photo|clip|status 1 1" % CMD_TOPIC)
     pending = []
-    hil = _exists(HIL_FLAG)
+    live = _exists(LIVE_FLAG)
+    hil = live or _exists(HIL_FLAG)
     if hil:
         t0 = time.ticks_ms()                       # give the Spotter's time a chance
         while not clock_set and time.ticks_diff(time.ticks_ms(), t0) < 20000:
@@ -325,7 +426,7 @@ def main():
             else:
                 time.sleep_ms(50)
         rtc_fallback()
-        hil_cycle()
+        live_cycle() if live else hil_cycle()
     else:
         rtc_fallback()                             # Spotter time still wins when it comes
     last_rx, last_change, bus_down = bm.stats()["rx_frames"], time.ticks_ms(), False
