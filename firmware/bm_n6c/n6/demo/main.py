@@ -46,7 +46,7 @@ CLIP_S = 5
 CLIP_BITRATE = 8000000
 HIL_FLAG = DIR + "/HIL"
 LIVE_FLAG = DIR + "/LIVE"      # live soak: real camera media each cycle (wins over HIL)
-LIVE_VER = "live2"             # soak phase tag, said every cycle (Nick: mark the change)
+LIVE_VER = "live3"             # soak phase tag, said every cycle (Nick: mark the change)
 HDR_EV = 3                     # bracket: auto exposure / HDR_EV and x HDR_EV
 BADFRAMES = DIR + "/badframes.log"   # every BADFRAME/RXOVERRUN line, appended
 LINK_LOG = DIR + "/hil_link"   # one line: link counters of the last cycle, whole bus window
@@ -243,7 +243,10 @@ def read_file(path):
 def jpeg(im, tag):
     for q in (90, 80, 70, 50):
         try:
-            return im.to_jpeg(quality=q).bytearray()
+            # bytes(): to_jpeg() without a copy compresses into one shared
+            # buffer, so the HDR JPEG overwrote the standard one (cycle 124:
+            # the 2.2 MB std file was the 1.37 MB hdr file + old tail).
+            return bytes(im.to_jpeg(quality=q).bytearray())
         except OSError as e:
             say("%s: q%d compress failed (%s), retrying lower" % (tag, q, e))
             gc.collect()
@@ -325,7 +328,10 @@ def live_cycle():
     st = stamp()
     t0 = time.ticks_ms()
     try:
-        for kind, jpg, info in photo_pair():
+        pair = photo_pair()
+        if len(pair) == 2 and pair[0][1][:8192] == pair[1][1][:8192]:
+            say("live: ERROR std and hdr photos have the same first 8 kB (buffer reuse?)")
+        for kind, jpg, info in pair:
             name = "live_%04d_%s_%s.jpg" % (n, kind, st)
             with open(DIR + "/" + name, "wb") as f:
                 f.write(jpg)
@@ -333,6 +339,7 @@ def live_cycle():
             done(name, bytes(jpg), t0)
             del jpg
             gc.collect()
+        del pair
     except Exception as e:
         say("live: photo FAILED: %r" % (e,))
         sys.print_exception(e)
