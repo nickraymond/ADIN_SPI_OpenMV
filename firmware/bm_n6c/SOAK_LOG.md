@@ -21,3 +21,5 @@ it. HDR here is a software exposure bracket: the PS5520 driver in this build
 has no sensor HDR mode (only automatic local tone mapping). The verifier
 checks live files against the size + sha256 prefix in the N6's done line
 (no reference file exists for camera media).
+
+| live2 | 2026-12-20 (set at install) | next | As live1, two fixes from the first live cycle (124): HDR long shot was capped at the frame time (asked 100 ms, got 33 ms, so "HDR" = dark + normal) -> the missing exposure is made up with gain; clip frames were stamped at 30 fps but the encoder runs ~17.4 fps -> real capture timestamps | diag1 / (this commit) | 25 / 40 |

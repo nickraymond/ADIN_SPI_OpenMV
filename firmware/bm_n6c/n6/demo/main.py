@@ -35,7 +35,7 @@
 # Escape hatch: /flash/NO_BM. Crash -> /sdcard/n6c/crash.txt.
 # The previous (MicroPython node) boot file is kept as /sdcard/main_mpy_demo.py.
 
-import binascii, bm, gc, hashlib, machine, os, struct, sys, time
+import binascii, bm, gc, hashlib, machine, math, os, struct, sys, time
 
 NODE = 0xBE9C000000000016
 CMD_TOPIC = "n6/cmd"
@@ -46,7 +46,7 @@ CLIP_S = 5
 CLIP_BITRATE = 8000000
 HIL_FLAG = DIR + "/HIL"
 LIVE_FLAG = DIR + "/LIVE"      # live soak: real camera media each cycle (wins over HIL)
-LIVE_VER = "live1"             # soak phase tag, said every cycle (Nick: mark the change)
+LIVE_VER = "live2"             # soak phase tag, said every cycle (Nick: mark the change)
 HDR_EV = 3                     # bracket: auto exposure / HDR_EV and x HDR_EV
 BADFRAMES = DIR + "/badframes.log"   # every BADFRAME/RXOVERRUN line, appended
 LINK_LOG = DIR + "/hil_link"   # one line: link counters of the last cycle, whole bus window
@@ -205,8 +205,10 @@ def clip():
     with open(path, "wb") as f:
         f.write(enc.sps_pps())
         t0 = time.ticks_ms()
+        u0 = time.ticks_us()
         while time.ticks_diff(time.ticks_ms(), t0) < CLIP_S * 1000:
-            f.write(enc.encode(cam.snapshot(), timestamp_us=n * 33333))
+            # real capture time, not n * 33333: the encoder runs ~17-18 fps
+            f.write(enc.encode(cam.snapshot(), timestamp_us=time.ticks_diff(time.ticks_us(), u0)))
             n += 1
             if n % 30 == 0:
                 gc.collect()
@@ -272,17 +274,30 @@ def photo_pair():
     try:
         cam.auto_gain(False, gain_db=g_auto)
         shots = []
+        g_hi = g_auto
         for e in (max(e_auto // HDR_EV, 10), e_auto * HDR_EV):
             cam.auto_exposure(False, exposure_us=e)
             for _ in range(3):                         # let the new exposure land
                 cam.snapshot()
             got = cam.exposure_us()
+            if shots and got < e * 0.8:
+                # Exposure is capped near the frame time (bench 2026-12-20:
+                # asked 100 ms, got 33 ms), so make up the rest with gain.
+                g_hi = g_auto + 20 * math.log10(e / max(got, 1))
+                cam.auto_gain(False, gain_db=g_hi)
+                for _ in range(3):
+                    cam.snapshot()
+                try:
+                    g_hi = cam.gain_db()
+                except Exception:
+                    pass
             im = cam.snapshot()
             shots.append((got, im.copy() if not shots else im))
         (e_lo, short), (e_hi, long_) = shots
         long_.draw_image(short, 0, 0, alpha=128)       # 50/50 blend into the long frame
         out.append(("hdr", jpeg(long_, "hdr"),
-                    "bracket %d/%d us (asked %d/%d) gain %.1f dB" % (e_lo, e_hi, e_auto // HDR_EV, e_auto * HDR_EV, g_auto)))
+                    "bracket short %d us @ %.1f dB, long %d us @ %.1f dB (asked %d/%d us)"
+                    % (e_lo, g_auto, e_hi, g_hi, e_auto // HDR_EV, e_auto * HDR_EV)))
         del shots, short, long_
     except Exception as e:                         # keep the standard photo
         say("photo: HDR FAILED: %r" % (e,))
