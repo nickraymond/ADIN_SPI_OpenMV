@@ -6,3 +6,6 @@ build: make TARGET=OPENMV_N6 OMV_SIGN_BOOT=0 firmware
 size: 2311432 B   sha256: f1e7973813e49dd1b7f25150ebe1dee6ac6ac7660c7829ad033a3100258b61dd
 flash: n6/bench/pi_n6_flash.sh (backs up alt 1 first; never writes alt 0 or ROMFS0)
 NOT a release. Committed only so the bench Pi can fetch it.
+
+firmware_bm_n6c_diag1.bin  same tree/toolchain/build; blob adds BADFRAME/RXOVERRUN log lines in src/uart_l2_dev.c (why a UART frame was refused + first 24 decoded bytes). Otherwise identical to p1.
+size: 2311840 B   sha256: 8f3bcc25f933efe27a8cd8632a59ea6d61fe75e3956045d740bef83bae4820ff

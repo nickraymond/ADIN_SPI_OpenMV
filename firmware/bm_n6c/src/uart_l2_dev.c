@@ -7,6 +7,7 @@
 
 #include "bm_config.h"
 #include "cobs.h"   // frame_codec.h uses COBS_ENCODE_MAX without including it
+#include "crc32c.h"
 #include "frame_codec.h"
 #include "uart_l2_dev.h"
 
@@ -145,6 +146,42 @@ NetworkDevice uart_l2_dev_get(void) {
     return d;
 }
 
+// A frame frame_decode() refused: say why in the log, with its first bytes,
+// so a rare bad frame can be told apart (wire noise vs a frame we can't
+// take, e.g. longer than 1522). Soak 2026-12-20: one bad frame every 4 h,
+// each in a window where the Spotter logged "Network configuration change".
+static void log_bad_frame(const uint8_t *wire, size_t wire_len) {
+    static uint8_t dec[FRAME_CODEC_MAX_WIRE_SIZE];
+    size_t dl = cobs_decode(dec, sizeof(dec), wire, wire_len);
+    const char *why = "ok?";
+    unsigned flen = dl >= 2 ? ((unsigned)dec[0] << 8) | dec[1] : 0;
+    if (dl == 0) {
+        why = "cobs";
+    } else if (dl < FRAME_CODEC_OVERHEAD) {
+        why = "short";
+    } else if (flen == 0 || flen > FRAME_CODEC_MAX_L2_SIZE) {
+        why = "len>max";
+    } else if (dl != 2 + (size_t)flen + 4) {
+        why = "len!=dec";
+    } else {
+        uint32_t c = crc32c(dec, 2 + flen);
+        uint32_t r = ((uint32_t)dec[2 + flen] << 24) | ((uint32_t)dec[3 + flen] << 16) |
+                     ((uint32_t)dec[4 + flen] << 8) | dec[5 + flen];
+        why = c != r ? "crc" : "ok?";
+    }
+    char hex[2 * 24 + 1];
+    size_t k = dl < 24 ? dl : 24;
+    static const char H[] = "0123456789abcdef";
+    for (size_t i = 0; i < k; i++) {
+        hex[2 * i] = H[dec[i] >> 4];
+        hex[2 * i + 1] = H[dec[i] & 15];
+    }
+    hex[2 * k] = 0;
+    bm_n6c_log("BADFRAME %s wire=%u dec=%u flen=%u rx=%lu head=%s", why,
+               (unsigned)wire_len, (unsigned)dl, flen,
+               (unsigned long)DEV.st.rx_frames, hex);
+}
+
 static uint32_t rx_byte(uint8_t b) {
     if (b != 0x00) {
         if (DEV.rx_overrun) {
@@ -154,6 +191,7 @@ static uint32_t rx_byte(uint8_t b) {
             DEV.rx_overrun = true;
             DEV.rx_len = 0;
             DEV.st.rx_overruns++;
+            bm_n6c_log("RXOVERRUN rx=%lu", (unsigned long)DEV.st.rx_frames);
             return 0;
         }
         DEV.rx_accum[DEV.rx_len++] = b;
@@ -166,11 +204,13 @@ static uint32_t rx_byte(uint8_t b) {
     }
     size_t n = frame_decode(DEV.l2_frame, sizeof(DEV.l2_frame), DEV.rx_accum,
                             DEV.rx_len);
-    DEV.rx_len = 0;
     if (n == 0) {
         DEV.st.rx_bad_frames++;
+        log_bad_frame(DEV.rx_accum, DEV.rx_len);
+        DEV.rx_len = 0;
         return 0;
     }
+    DEV.rx_len = 0;
     DEV.st.rx_frames++;
     if (DEV.enabled && DEV.callbacks.receive) {
         DEV.callbacks.receive(UART_L2_PORT, DEV.l2_frame, n);

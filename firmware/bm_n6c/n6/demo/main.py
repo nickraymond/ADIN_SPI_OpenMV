@@ -45,6 +45,7 @@ KEEP = 3                       # files kept registered for TFTP (RAM)
 CLIP_S = 5
 CLIP_BITRATE = 8000000
 HIL_FLAG = DIR + "/HIL"
+BADFRAMES = DIR + "/badframes.log"   # every BADFRAME/RXOVERRUN line, appended
 LINK_LOG = DIR + "/hil_link"   # one line: link counters of the last cycle, whole bus window
 REF = DIR + "/ref"
 BUS_DOWN_S = 20
@@ -121,6 +122,32 @@ def rtc_fallback():
         say("clock from N6 RTC (set by Spotter before reset): %04d-%02d-%02d %02d:%02d:%02d UTC" % t[:6])
     else:
         say("clock not set: no Spotter time and N6 RTC unset (year %d)" % t[0])
+
+
+_log_t = 0
+
+
+def log_poll():
+    """Drain the C stack's log ring (8 KB, drops new lines when full) once a
+    second and pass on link faults: BADFRAME (why, sizes, first bytes) and
+    RXOVERRUN lines from firmware 2026-12-20 on. Also kept in BADFRAMES."""
+    global _log_t
+    now = time.ticks_ms()
+    if time.ticks_diff(now, _log_t) < 1000:
+        return
+    _log_t = now
+    text = bm.log()
+    if not text:
+        return
+    for ln in text.split("\n"):
+        if "BADFRAME" in ln or "RXOVERRUN" in ln:
+            stamp_ln = "%s %s" % (stamp(), ln)
+            try:
+                with open(BADFRAMES, "a") as f:
+                    f.write(stamp_ln + "\n")
+            except OSError:
+                pass
+            say("link " + stamp_ln)
 
 
 def camera(size, fps=30, warm=30):
@@ -321,6 +348,7 @@ def main():
                     f.write("rx=%d bad=%d txdrop=%d tftp done=%d aborted=%d\n"
                             % (s["rx_frames"], s["rx_bad_frames"], s["tx_dropped"], t["done"], t["aborted"]))
                 print("hil: bus down (no frames for %d s), waiting" % BUS_DOWN_S)
+        log_poll()
         r = bm.recv()
         if r is None:
             time.sleep_ms(20)
