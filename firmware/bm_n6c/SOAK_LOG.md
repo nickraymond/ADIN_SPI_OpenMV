@@ -10,6 +10,7 @@ Cycle numbers are the N6's `/sdcard/n6c/hil_count` (shared by all phases).
 | hil2 | 2026-12-19 14:59 | 68-~125 | Same + whole-window link counters saved at bus-down | p1 / 8e26f9d | 14 / 29 |
 | hil3 | 2026-12-20 ~17:45 | ~126- | Same + BADFRAME/RXOVERRUN diagnostics | diag1 / 16c6114 | 14 / 29 |
 | live1 | 2026-12-20 (set at install) | next | REAL camera: standard 2592x1944 photo (auto exposure) + HDR photo (exposure bracket auto/3 and auto*3, gain locked, 50/50 blend on the N6) + 5 s 1080p H.264 clip; files live_NNNN_{std,hdr,clip}_<UTC>.*; flag /sdcard/n6c/LIVE | diag1 / (this commit) | 25 min on / 40 min (3 files ~1000 s of transfer) |
+| live2 | 2026-12-20 (set at install) | next | As live1, two fixes from the first live cycle (124): HDR long shot was capped at the frame time (asked 100 ms, got 33 ms, so "HDR" = dark + normal) -> the missing exposure is made up with gain; clip frames were stamped at 30 fps but the encoder runs ~17.4 fps -> real capture timestamps | diag1 / (this commit) | 25 / 40 |
 
 Known before live1 (so not new): 1 bad UART frame per 4 h during the Spotter's
 "Network configuration change detected"; bridge v0.13.12 crash (Reason 2, PC
@@ -21,5 +22,3 @@ it. HDR here is a software exposure bracket: the PS5520 driver in this build
 has no sensor HDR mode (only automatic local tone mapping). The verifier
 checks live files against the size + sha256 prefix in the N6's done line
 (no reference file exists for camera media).
-
-| live2 | 2026-12-20 (set at install) | next | As live1, two fixes from the first live cycle (124): HDR long shot was capped at the frame time (asked 100 ms, got 33 ms, so "HDR" = dark + normal) -> the missing exposure is made up with gain; clip frames were stamped at 30 fps but the encoder runs ~17.4 fps -> real capture timestamps | diag1 / (this commit) | 25 / 40 |
