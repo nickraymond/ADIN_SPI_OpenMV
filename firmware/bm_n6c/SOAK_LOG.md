@@ -12,6 +12,7 @@ Cycle numbers are the N6's `/sdcard/n6c/hil_count` (shared by all phases).
 | live1 | 2026-12-20 (set at install) | next | REAL camera: standard 2592x1944 photo (auto exposure) + HDR photo (exposure bracket auto/3 and auto*3, gain locked, 50/50 blend on the N6) + 5 s 1080p H.264 clip; files live_NNNN_{std,hdr,clip}_<UTC>.*; flag /sdcard/n6c/LIVE | diag1 / (this commit) | 25 min on / 40 min (3 files ~1000 s of transfer) |
 | live2 | 2026-12-20 (set at install) | next | As live1, two fixes from the first live cycle (124): HDR long shot was capped at the frame time (asked 100 ms, got 33 ms, so "HDR" = dark + normal) -> the missing exposure is made up with gain; clip frames were stamped at 30 fps but the encoder runs ~17.4 fps -> real capture timestamps | diag1 / (this commit) | 25 / 40 |
 | live3 | 2026-12-20 (set at install) | next | As live2 + fix: the standard photo was overwritten by the HDR JPEG (to_jpeg shares one buffer), so live1/live2 std files are NOT valid; N6 now copies each JPEG and flags identical std/hdr | diag1 / (this commit) | 30 min on / 45 min (3 files ~8.7 MB ~1410 s) |
+| live4 | 2026-12-20 (set at install) | next | As live3 + both photos at the same JPEG quality (80, falling back together to 70/50), quality printed in the live: line. Cycle 132 std hit "q90 Compression Failed" (~2.2 MB limit) and was saved lower than its hdr | diag1 / (this commit) | 30 / 45 |
 
 Known before live1 (so not new): 1 bad UART frame per 4 h during the Spotter's
 "Network configuration change detected"; bridge v0.13.12 crash (Reason 2, PC

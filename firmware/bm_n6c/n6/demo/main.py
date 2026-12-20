@@ -46,7 +46,9 @@ CLIP_S = 5
 CLIP_BITRATE = 8000000
 HIL_FLAG = DIR + "/HIL"
 LIVE_FLAG = DIR + "/LIVE"      # live soak: real camera media each cycle (wins over HIL)
-LIVE_VER = "live3"             # soak phase tag, said every cycle (Nick: mark the change)
+LIVE_VER = "live4"             # soak phase tag, said every cycle (Nick: mark the change)
+LIVE_Q = (80, 70, 50)          # same JPEG quality for std and hdr (q90 at 2592x1944
+                               # failed once at ~2.2 MB, cycle 132: unfair pair)
 HDR_EV = 3                     # bracket: auto exposure / HDR_EV and x HDR_EV
 BADFRAMES = DIR + "/badframes.log"   # every BADFRAME/RXOVERRUN line, appended
 LINK_LOG = DIR + "/hil_link"   # one line: link counters of the last cycle, whole bus window
@@ -240,13 +242,14 @@ def read_file(path):
     return buf
 
 
-def jpeg(im, tag):
-    for q in (90, 80, 70, 50):
+def jpeg(im, tag, qs=(90, 80, 70, 50)):
+    """-> (bytes, quality used)."""
+    for q in qs:
         try:
             # bytes(): to_jpeg() without a copy compresses into one shared
             # buffer, so the HDR JPEG overwrote the standard one (cycle 124:
             # the 2.2 MB std file was the 1.37 MB hdr file + old tail).
-            return bytes(im.to_jpeg(quality=q).bytearray())
+            return bytes(im.to_jpeg(quality=q).bytearray()), q
         except OSError as e:
             say("%s: q%d compress failed (%s), retrying lower" % (tag, q, e))
             gc.collect()
@@ -271,7 +274,9 @@ def photo_pair():
         g_auto = cam.gain_db()
     except Exception:
         g_auto = 0.0
-    out.append(("std", jpeg(im, "std"), "exp %d us gain %.1f dB" % (e_auto, g_auto)))
+    jpg, q = jpeg(im, "std", LIVE_Q)
+    out.append(("std", jpg, "q%d exp %d us gain %.1f dB" % (q, e_auto, g_auto)))
+    del jpg
     del im
     gc.collect()
     try:
@@ -298,9 +303,13 @@ def photo_pair():
             shots.append((got, im.copy() if not shots else im))
         (e_lo, short), (e_hi, long_) = shots
         long_.draw_image(short, 0, 0, alpha=128)       # 50/50 blend into the long frame
-        out.append(("hdr", jpeg(long_, "hdr"),
-                    "bracket short %d us @ %.1f dB, long %d us @ %.1f dB (asked %d/%d us)"
-                    % (e_lo, g_auto, e_hi, g_hi, e_auto // HDR_EV, e_auto * HDR_EV)))
+        jpg, qh = jpeg(long_, "hdr", LIVE_Q[LIVE_Q.index(q):])
+        if qh != q:
+            say("photo: hdr needed q%d, std was q%d: pair qualities differ" % (qh, q))
+        out.append(("hdr", jpg,
+                    "q%d bracket short %d us @ %.1f dB, long %d us @ %.1f dB (asked %d/%d us)"
+                    % (qh, e_lo, g_auto, e_hi, g_hi, e_auto // HDR_EV, e_auto * HDR_EV)))
+        del jpg
         del shots, short, long_
     except Exception as e:                         # keep the standard photo
         say("photo: HDR FAILED: %r" % (e,))
