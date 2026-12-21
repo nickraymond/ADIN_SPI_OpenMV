@@ -17,6 +17,27 @@ what changed, what broke, what's next. Agents: add yours before ending the sessi
 
 ---
 
+## 2026-12-21 — repo cleanup — N6 H.264 files removed (they live in bristlemouth-camera-N6)
+
+**Branch:** `claude/project-thread-kbhpxg`
+
+**Done:** Nick, 2026-12-21: "Yes delete files from spi repo if they are safely on
+the N6 production repo." Removed 33 files that exist at the same path with the
+same bytes (same git blob) on `nickraymond/bristlemouth-camera-N6` main 97e4c95:
+`bench/n6_h264/` (21), `pi/hil/hil_probe*_n6.py` (6), `pi/field/n6_h264_probe.py`,
+`n6_h264_run.py`, `test_n6_h264.py`, `docs/N6_H264_FINDINGS.md`,
+`docs/N6_H264_SPEC.md`, `pi/ae3_flash/99-n6-no-msc.rules`. No code that stays
+imports or opens them (`pi/field/make_ceilings.py` names `n6_h264_run.py` only in
+text). Older docs here that cite these paths now mean the other repo.
+
+**Not removed, though also copied there:** `firmware/bm_he`, `firmware/bm_bridge`,
+`firmware/openmv_build`, `firmware/openmv_patches`, `bench/n6_stream_board.py`,
+`bench/n6_stream_host.py`, `pi/field/discover.py`: probes, the workbench, the
+bench web page and the field recorder here still use them. They go when that
+code has moved too.
+
+**Next:** move the shared machine-vision code, then remove the rest.
+
 ## 2026-10-24 — workbench — grey out recipes whose boards are missing
 
 **Branch:** `claude/strange-clarke-ea6e1e` (side session for Nick's ask from the
