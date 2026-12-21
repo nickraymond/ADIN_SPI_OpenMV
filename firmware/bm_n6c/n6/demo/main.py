@@ -299,8 +299,8 @@ def tone_stats(im):
     b = h.l_bins()
     n = len(b)
     return "L mean %d p1 %d p99 %d clip-hi %.2f%% clip-lo %.2f%%" % (
-        im.get_statistics().l_mean(), h.get_percentile(0.01).l_value(),
-        h.get_percentile(0.99).l_value(), 100 * sum(b[n - 2:]), 100 * sum(b[:2]))
+        im.get_statistics().l_mean, h.get_percentile(0.01).l_value,
+        h.get_percentile(0.99).l_value, 100 * sum(b[n - 2:]), 100 * sum(b[:2]))
 
 
 def photo_pair():
