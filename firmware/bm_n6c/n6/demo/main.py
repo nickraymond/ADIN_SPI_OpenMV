@@ -46,10 +46,9 @@ CLIP_S = 5
 CLIP_BITRATE = 8000000
 HIL_FLAG = DIR + "/HIL"
 LIVE_FLAG = DIR + "/LIVE"      # live soak: real camera media each cycle (wins over HIL)
-LIVE_VER = "live4"             # soak phase tag, said every cycle (Nick: mark the change)
+LIVE_VER = "live5"             # soak phase tag, said every cycle (Nick: mark the change)
 LIVE_Q = (80, 70, 50)          # same JPEG quality for std and hdr (q90 at 2592x1944
                                # failed once at ~2.2 MB, cycle 132: unfair pair)
-HDR_EV = 3                     # bracket: auto exposure / HDR_EV and x HDR_EV
 BADFRAMES = DIR + "/badframes.log"   # every BADFRAME/RXOVERRUN line, appended
 LINK_LOG = DIR + "/hil_link"   # one line: link counters of the last cycle, whole bus window
 REF = DIR + "/ref"
@@ -256,15 +255,68 @@ def jpeg(im, tag, qs=(90, 80, 70, 50)):
     raise OSError("%s: JPEG compress failed at every quality" % tag)
 
 
+# PS5520 local tone mapping (LTM): bank 6, mode register 0x98 = 0x05 on /
+# 0x04 off, 0xF1 = 0x01 latches it. Values from OpenMV PR #3380 (kwagyeman,
+# "Add PS5520 LTM enable ioctls"); this build predates that ioctl, so the N6
+# writes the registers itself and reads them back.
+PS_BANK = 0xEF
+PS_BANK_LTM = 0x06
+PS_BANK_DEF = 0x01             # the driver leaves bank 1 selected
+PS_LTM_MODE = 0x98
+PS_LTM_ON = 0x05
+PS_LTM_OFF = 0x04
+PS_LTM_UPD = 0xF1
+PS_LTM_VAL = 0x9A              # [7:4] dehaze, [3:0] brightness (driver table)
+PS_LTM_BACKLIGHT = 0x99
+LTM_SETTLE = 4                 # frames for an LTM change to land
+
+
+def ltm_regs(cam):
+    """-> (mode, val, backlight) read back from the sensor's LTM bank."""
+    cam.__write_reg(PS_BANK, PS_BANK_LTM)
+    r = (cam.__read_reg(PS_LTM_MODE), cam.__read_reg(PS_LTM_VAL),
+         cam.__read_reg(PS_LTM_BACKLIGHT))
+    cam.__write_reg(PS_BANK, PS_BANK_DEF)
+    return r
+
+
+def set_ltm(cam, on):
+    cam.__write_reg(PS_BANK, PS_BANK_LTM)
+    cam.__write_reg(PS_LTM_MODE, PS_LTM_ON if on else PS_LTM_OFF)
+    cam.__write_reg(PS_LTM_UPD, 0x01)
+    cam.__write_reg(PS_BANK, PS_BANK_DEF)
+    for _ in range(LTM_SETTLE):
+        cam.snapshot()
+    mode = ltm_regs(cam)[0]
+    want = PS_LTM_ON if on else PS_LTM_OFF
+    if mode != want:
+        raise OSError("PS5520 LTM mode reg 0x98 reads 0x%02x, wrote 0x%02x" % (mode, want))
+
+
+def tone_stats(im):
+    """Highlight/shadow clipping on the L channel (0..100): the HDR yardstick."""
+    h = im.get_histogram()
+    b = h.l_bins()
+    n = len(b)
+    return "L mean %d p1 %d p99 %d clip-hi %.2f%% clip-lo %.2f%%" % (
+        im.get_statistics().l_mean(), h.get_percentile(0.01).l_value(),
+        h.get_percentile(0.99).l_value(), 100 * sum(b[n - 2:]), 100 * sum(b[:2]))
+
+
 def photo_pair():
     """A standard photo and an HDR photo of the same scene, 2592x1944.
 
-    Standard = one frame at the camera's own auto exposure. HDR = exposure
-    bracket fused on the N6: lock gain and exposure, take a short (auto/3) and
-    a long (auto*3) frame, blend them 50/50. The PS5520 driver in this build
-    has no sensor HDR mode to switch on (only automatic local tone mapping),
-    so the bracket is done in software. Returns [(kind, jpg, info)]."""
-    say("photo: capturing standard + HDR 2592x1944")
+    The PS5520 is a single-shot HDR sensor (85 dB, OpenMV docs) and OpenMV
+    runs it in HDR mode all the time: its on-sensor local tone mapping (LTM)
+    folds the wide range into the 10-bit output. So the camera's own photo
+    IS the true HDR photo. The pair isolates that one variable:
+
+      hdr = the camera as it ships: auto exposure, LTM on
+      std = the same exposure and gain locked, LTM off (linear, no HDR)
+
+    (live1-4 used a software exposure bracket here instead, with a std that
+    was already sensor-HDR.) Returns [(kind, jpg, info)], std first."""
+    say("photo: capturing sensor-HDR (LTM on) + standard (LTM off) 2592x1944")
     gc.collect()
     cam = camera((2592, 1944), fps=0, warm=10)
     out = []
@@ -274,47 +326,37 @@ def photo_pair():
         g_auto = cam.gain_db()
     except Exception:
         g_auto = 0.0
-    jpg, q = jpeg(im, "std", LIVE_Q)
-    out.append(("std", jpg, "q%d exp %d us gain %.1f dB" % (q, e_auto, g_auto)))
-    del jpg
+    regs = ltm_regs(cam)
+    st = tone_stats(im)
+    hdr_jpg, q = jpeg(im, "hdr", LIVE_Q)
+    hdr_info = "q%d sensor HDR, LTM on (0x98=%02x 0x9a=%02x 0x99=%02x), exp %d us gain %.1f dB, %s" % (
+        (q,) + regs + (e_auto, g_auto, st))
     del im
     gc.collect()
     try:
         cam.auto_gain(False, gain_db=g_auto)
-        shots = []
-        g_hi = g_auto
-        for e in (max(e_auto // HDR_EV, 10), e_auto * HDR_EV):
-            cam.auto_exposure(False, exposure_us=e)
-            for _ in range(3):                         # let the new exposure land
-                cam.snapshot()
-            got = cam.exposure_us()
-            if shots and got < e * 0.8:
-                # Exposure is capped near the frame time (bench 2026-12-20:
-                # asked 100 ms, got 33 ms), so make up the rest with gain.
-                g_hi = g_auto + 20 * math.log10(e / max(got, 1))
-                cam.auto_gain(False, gain_db=g_hi)
-                for _ in range(3):
-                    cam.snapshot()
-                try:
-                    g_hi = cam.gain_db()
-                except Exception:
-                    pass
-            im = cam.snapshot()
-            shots.append((got, im.copy() if not shots else im))
-        (e_lo, short), (e_hi, long_) = shots
-        long_.draw_image(short, 0, 0, alpha=128)       # 50/50 blend into the long frame
-        jpg, qh = jpeg(long_, "hdr", LIVE_Q[LIVE_Q.index(q):])
-        if qh != q:
-            say("photo: hdr needed q%d, std was q%d: pair qualities differ" % (qh, q))
-        out.append(("hdr", jpg,
-                    "q%d bracket short %d us @ %.1f dB, long %d us @ %.1f dB (asked %d/%d us)"
-                    % (qh, e_lo, g_auto, e_hi, g_hi, e_auto // HDR_EV, e_auto * HDR_EV)))
-        del jpg
-        del shots, short, long_
-    except Exception as e:                         # keep the standard photo
-        say("photo: HDR FAILED: %r" % (e,))
+        cam.auto_exposure(False, exposure_us=e_auto)
+        set_ltm(cam, False)
+        im = cam.snapshot()
+        regs = ltm_regs(cam)
+        st = tone_stats(im)
+        jpg, qs = jpeg(im, "std", LIVE_Q[LIVE_Q.index(q):])
+        if qs != q:
+            say("photo: std needed q%d, hdr was q%d: pair qualities differ" % (qs, q))
+        out.append(("std", jpg,
+                    "q%d LTM off (0x98=%02x), exp %d us gain %.1f dB locked, %s"
+                    % ((qs, regs[0], cam.exposure_us(), g_auto, st))))
+        del jpg, im
+    except Exception as e:                         # keep the HDR photo
+        say("photo: LTM-off standard FAILED: %r" % (e,))
         sys.print_exception(e)
-        shots = short = long_ = None
+        im = None
+    try:
+        set_ltm(cam, True)
+    except Exception as e:
+        say("photo: LTM restore FAILED: %r (camera reset follows)" % (e,))
+    out.append(("hdr", hdr_jpg, hdr_info))
+    del hdr_jpg
     cam.auto_exposure(True)
     cam.auto_gain(True)
     del cam
