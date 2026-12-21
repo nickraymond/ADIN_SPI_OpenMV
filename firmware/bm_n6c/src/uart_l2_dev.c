@@ -16,6 +16,8 @@ static struct {
     uint8_t rx_accum[FRAME_CODEC_MAX_WIRE_SIZE];
     size_t rx_len;
     bool rx_overrun;   // drop bytes until the next delimiter
+    bool rx_synced;    // seen a delimiter since start: bytes before it are a
+                       // frame we joined partway (N6 boots mid-stream)
     uint8_t l2_frame[FRAME_CODEC_MAX_L2_SIZE];
     uint8_t tx_ring[UART_L2_TX_RING];
     uint32_t tx_head, tx_count;
@@ -199,6 +201,18 @@ static uint32_t rx_byte(uint8_t b) {
     }
     // delimiter
     DEV.rx_overrun = false;
+    if (!DEV.rx_synced) {
+        // Soak 2026-12-21: all 4 BADFRAMEs came 0.2-0.3 s after boot with
+        // rx=0, one starting mid-way into a bridge packet. Not a link fault:
+        // drop whatever came before the first delimiter.
+        DEV.rx_synced = true;
+        if (DEV.rx_len) {
+            bm_n6c_log("RXSYNC dropped %u bytes before the first delimiter",
+                       (unsigned)DEV.rx_len);
+        }
+        DEV.rx_len = 0;
+        return 0;
+    }
     if (DEV.rx_len == 0) {
         return 0;
     }

@@ -9,3 +9,6 @@ NOT a release. Committed only so the bench Pi can fetch it.
 
 firmware_bm_n6c_diag1.bin  same tree/toolchain/build; blob adds BADFRAME/RXOVERRUN log lines in src/uart_l2_dev.c (why a UART frame was refused + first 24 decoded bytes). Otherwise identical to p1.
 size: 2311840 B   sha256: 8f3bcc25f933efe27a8cd8632a59ea6d61fe75e3956045d740bef83bae4820ff
+
+firmware_bm_n6c_diag2.bin  as diag1 + RXSYNC: bytes before the first delimiter after boot are dropped (partial frame, not counted bad)
+size: 2311912 B   sha256: b8688021debbfd456af8a6cf6cb34067652a44e14b3a92588f166ac7cb531064
