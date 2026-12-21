@@ -17,6 +17,14 @@ what changed, what broke, what's next. Agents: add yours before ending the sessi
 
 ---
 
+## 2026-12-21 — repo cleanup — everything that moved to bristlemouth-camera-N6 removed
+
+**Branch:** `claude/project-thread-kbhpxg`
+**Done:** removed 535 files that now live in `nickraymond/bristlemouth-camera-N6` (its main `ddc3490`): all of `ml/`, and all of `bench/`, `firmware/` and `pi/` except the Pi ADIN shield bring-up. 532 were byte-identical there at the same path; three (`bench/n6_stream_host.py`, `bench/test_n6_stream_helpers.py`, `firmware/openmv_build/N6_H264_FLASH.md`) have a newer version there. Nick, 2026-12-21: "Let's move it over, that way only the circuit board files and any bring up for the Pi Adin shield live in the SPI repo"; "Yes delete files from spi repo if they are safely on the N6 production repo"; "Move to the N6 production repo Too please." New `README.md` says where things went.
+**What stays:** `pi/drivers/adin1110/`, `pi/overlays/`, `pi/build_adin1110.sh`, `pi/verify_adin1110.sh`, `pi/setup_t1l_ip.sh`, `bench/t1l_link_test.sh`, `docs/`, `.claude/`, `CLAUDE.md`.
+**Broke/surprised us:** nothing. `CLAUDE.md`, `docs/` and the skills under `.claude/skills/` still describe the code that left (layout, workbench, bench facts): they are history until they move too.
+**Next:** move `docs/` (as history) and the skills to the other repo, then cut `CLAUDE.md` here down to the shield bring-up; both need Nick's words.
+
 ## 2026-12-21 — repo cleanup — N6 H.264 files removed (they live in bristlemouth-camera-N6)
 
 **Branch:** `claude/project-thread-kbhpxg`
